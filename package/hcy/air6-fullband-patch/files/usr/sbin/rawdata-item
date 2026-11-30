@@ -1,0 +1,56 @@
+#!/bin/sh
+# Linux 6.18 direct PARTNAME=qraw handler (fallback when 5.15 /proc/ql_rawdata is absent)
+set -eu
+if [ -e /proc/ql_rawdata ] && [ -x /usr/sbin/rawdata-item.procfs ]; then
+	exec /usr/sbin/rawdata-item.procfs "$@"
+fi
+
+find_qraw() {
+	[ -b /dev/block/qraw ] && { echo /dev/block/qraw; return 0; }
+	local u dev
+	for u in /sys/class/block/mmcblk0p*/uevent; do
+		[ -r "$u" ] || continue
+		if grep -qx "PARTNAME=qraw" "$u" 2>/dev/null; then
+			dev="$(sed -n 's/^DEVNAME=//p' "$u")"
+			[ -b "/dev/$dev" ] && { echo "/dev/$dev"; return 0; }
+		fi
+	done
+	return 1
+}
+
+QDEV="$(find_qraw)" || { echo "qraw block device not found" >&2; exit 1; }
+OP="${1:-}"
+ID="${2:-}"
+
+if [ "$ID" != "5" ]; then
+	echo "unsupported item id $ID without /proc/ql_rawdata" >&2
+	exit 1
+fi
+
+MAGIC="$(dd if="$QDEV" bs=1 skip=201 count=12 2>/dev/null || true)"
+if [ "$MAGIC" != "QLDRDISETIDX" ]; then
+	echo "QLDRDISETIDX header not initialized in $QDEV" >&2
+	exit 1
+fi
+
+case "$OP" in
+	get)
+		VAL="$(dd if="$QDEV" bs=1 skip=221 count=1 2>/dev/null | hexdump -v -e '1/1 "%u"')"
+		echo "$VAL"
+		;;
+	set)
+		NEW_VAL="${3:-8}"
+		OCT="$(printf '%03o' "$NEW_VAL")"
+		printf "\$OCT\000\000\000" | dd of="$QDEV" bs=1 seek=221 count=4 conv=notrunc,fsync 2>/dev/null
+		MAGIC2="$(dd if="$QDEV" bs=1 skip=262345 count=12 2>/dev/null || true)"
+		if [ "$MAGIC2" = "QLDRDISETIDX" ]; then
+			printf "\$OCT\000\000\000" | dd of="$QDEV" bs=1 seek=262365 count=4 conv=notrunc,fsync 2>/dev/null
+		fi
+		sync
+		echo "ok id=5 offset=0 value=$NEW_VAL"
+		;;
+	*)
+		echo "Usage: $0 get|set <id> [value] [offset]" >&2
+		exit 1
+		;;
+esac

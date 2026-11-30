@@ -1,0 +1,5 @@
+#!/bin/sh
+for svc in 	0air6_modem_storage 	1nvram_daemon 	2ccci_fsd 	3ccci_mdinit 	3ccci_rpcd_com 	air6-boardjson 	air6-vendor618-prepare 	air6-wifi 	atcid 	gpio_switch 	mipc_submonitor.init 	mipc_wan.init 	mtk_netagent 	ql_netd 	ql_powerd.init 	ql_ril_service 	scd; do
+	[ -x "/etc/init.d/$svc" ] && /etc/init.d/$svc enable 2>/dev/null || true
+done
+exit 0
