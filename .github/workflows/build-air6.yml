@@ -82,6 +82,15 @@ jobs:
           cat >> .config << 'EOF'
           # CONFIG_KERNEL_DEBUG_INFO_BTF is not set
           # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
+          # CONFIG_KERNEL_BPF_EVENTS is not set
+          # CONFIG_KERNEL_KPROBES is not set
+          # CONFIG_KERNEL_KPROBE_EVENTS is not set
+          # CONFIG_KERNEL_FTRACE is not set
+          # CONFIG_KERNEL_FUNCTION_TRACER is not set
+          # CONFIG_KERNEL_DYNAMIC_FTRACE is not set
+          # CONFIG_KERNEL_MPTCP is not set
+          # CONFIG_KERNEL_MPTCP_IPV6 is not set
+          # CONFIG_KERNEL_IO_URING is not set
           # CONFIG_KERNEL_WERROR is not set
           # CONFIG_PACKAGE_dae is not set
           # CONFIG_PACKAGE_wpad-basic-mbedtls is not set
@@ -109,11 +118,16 @@ jobs:
           make defconfig
 
           echo "=== Verified Target Architecture & Key Packages ==="
-          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_PACKAGE_(audio-support|alsa-lib|air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config
+          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_KERNEL_(BPF_EVENTS|KPROBES|FTRACE|MPTCP)|^CONFIG_PACKAGE_(audio-support|alsa-lib|air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config || true
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
           for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-cpe-ui air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
             grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: ${pkg} was not enabled in .config!" >&2; exit 1; }
           done
+
+      - name: Download package sources
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} +
 
       - name: Restore host tools & toolchain cache
         id: cache-toolchain
@@ -124,17 +138,19 @@ jobs:
             staging_dir/toolchain*
             build_dir/host*
             build_dir/toolchain*
-          key: immortalwrt-mt6990-toolchain-v1-${{ hashFiles('tools/**', 'toolchain/**') }}
+          key: immortalwrt-mt6990-toolchain-v2-${{ hashFiles('tools/**', 'toolchain/**') }}
           restore-keys: |
-            immortalwrt-mt6990-toolchain-v1-
-
-      - name: Download package sources
-        run: |
-          make download -j8
-          find dl -size -1024c -exec ls -l {} +
+            immortalwrt-mt6990-toolchain-
 
       - name: Build host tools & cross-toolchain
         run: |
+          # Preserve cached host tool stamps after make download
+          if [ -d staging_dir/host/stamp ]; then
+            find staging_dir/host* -path '*/stamp/*' -exec touch {} + 2>/dev/null || true
+          fi
+          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ] && [ -d staging_dir/toolchain-aarch64_cortex-a53_gcc-14.4.0_musl/stamp ]; then
+            find staging_dir/toolchain* -path '*/stamp/*' -exec touch {} + 2>/dev/null || true
+          fi
           make tools/compile -j"$(nproc)" || make tools/compile -j1 V=s
           make toolchain/compile -j"$(nproc)" || make toolchain/compile -j1 V=s
 
@@ -149,25 +165,24 @@ jobs:
             build_dir/toolchain*
           key: ${{ steps.cache-toolchain.outputs.cache-primary-key }}
 
-      - name: Build firmware
-        run: |
-          set -o pipefail
-          if [ "${{ inputs.debug_log }}" = "true" ]; then
-            make -j1 V=s 2>&1 | tee build.log
-          else
-            make -j"$(nproc)" 2>&1 | tee build.log || make -j1 V=s 2>&1 | tee -a build.log
-          fi
-
-      - name: Verify LK 16MB kernel limit and inject detached ELF BTF into rootfs
-        if: success()
+      - name: Compile kernel, verify LK 16MB limit, and stage detached ELF BTF into files/
         run: |
           set -euo pipefail
-          KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -maxdepth 2 -name Image -type f | head -n1)
-          if [ -n "$KIMG" ] && [ -f "$KIMG" ]; then
+          make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
+          KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name Image -type f | head -n1)
+          KSIZE=$(stat -c%s "$KIMG")
+          echo "Uncompressed kernel Image size (-O2): $KSIZE bytes (LK limit: 16777216 bytes)"
+          if [ "$KSIZE" -ge 16777216 ]; then
+            echo "Image >= 16MB under -O2; switching kernel to -Os (CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y) and rebuilding..."
+            echo "CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y" >> .config
+            make defconfig
+            make target/linux/clean
+            make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
+            KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name Image -type f | head -n1)
             KSIZE=$(stat -c%s "$KIMG")
-            echo "Uncompressed kernel Image size: $KSIZE bytes (LK limit: 16777216 bytes)"
+            echo "Uncompressed kernel Image size (-Os): $KSIZE bytes (LK limit: 16777216 bytes)"
             if [ "$KSIZE" -ge 16777216 ]; then
-              echo "ERROR: Uncompressed kernel Image ($KSIZE) exceeds Air6 LK 16MB window!" >&2
+              echo "ERROR: Uncompressed kernel Image ($KSIZE) still exceeds Air6 LK 16MB window!" >&2
               exit 1
             fi
           fi
@@ -179,40 +194,35 @@ jobs:
           cp -f "$VMLINUX" /tmp/vmlinux.btf.work
           pahole -J /tmp/vmlinux.btf.work
           OBJCOPY_BIN=$(which llvm-objcopy || which aarch64-openwrt-linux-musl-objcopy || which objcopy)
-          "$OBJCOPY_BIN" --only-section=.BTF --set-section-flags .BTF=alloc,readonly /tmp/vmlinux.btf.work bin/targets/mediatek/mt6990/vmlinux-${KVER}.btf.elf
+          mkdir -p files/usr/lib/debug/boot files/etc/dae /tmp/air6-btf-stage
+          "$OBJCOPY_BIN" --only-section=.BTF --set-section-flags .BTF=alloc,readonly /tmp/vmlinux.btf.work "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf"
           rm -f /tmp/vmlinux.btf.work
-          ls -lh "bin/targets/mediatek/mt6990/vmlinux-${KVER}.btf.elf"
+          cp -f "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf" "files/usr/lib/debug/boot/vmlinux-${KVER}"
+          chmod 0644 "files/usr/lib/debug/boot/vmlinux-${KVER}"
+          ln -sfn "vmlinux-${KVER}" files/usr/lib/debug/boot/vmlinux
+          ln -sfn "/usr/lib/debug/boot/vmlinux-${KVER}" files/etc/dae/vmlinux.btf
+          ls -lh "files/usr/lib/debug/boot/vmlinux-${KVER}"
 
-          ROOTFS="bin/targets/mediatek/mt6990/rootfs.img"
-          SQFS_IMG=$(find bin/targets/mediatek/mt6990/ -maxdepth 1 -name '*squashfs-rootfs.img' | head -n1)
-          if [ -f "$ROOTFS" ]; then
-            TMP_SQ=$(mktemp -d)
-            sudo unsquashfs -d "$TMP_SQ/root" "$ROOTFS"
-            sudo mkdir -p "$TMP_SQ/root/usr/lib/debug/boot" "$TMP_SQ/root/etc/dae"
-            sudo cp -f "bin/targets/mediatek/mt6990/vmlinux-${KVER}.btf.elf" "$TMP_SQ/root/usr/lib/debug/boot/vmlinux-${KVER}"
-            sudo chmod 0644 "$TMP_SQ/root/usr/lib/debug/boot/vmlinux-${KVER}"
-            sudo ln -sfn "vmlinux-${KVER}" "$TMP_SQ/root/usr/lib/debug/boot/vmlinux"
-            sudo ln -sfn "/usr/lib/debug/boot/vmlinux-${KVER}" "$TMP_SQ/root/etc/dae/vmlinux.btf"
-            sudo rm -f "$ROOTFS"
-            sudo mksquashfs "$TMP_SQ/root" "$ROOTFS" -noappend -b 256k -comp xz -processors "$(nproc)"
-            sudo chown "$(id -u):$(id -g)" "$ROOTFS"
-            [ -n "$SQFS_IMG" ] && cp -f "$ROOTFS" "$SQFS_IMG"
-            sudo rm -rf "$TMP_SQ"
-            echo "Injected /usr/lib/debug/boot/vmlinux-${KVER} into rootfs.img:"
-            ls -lh "$ROOTFS"
+      - name: Build firmware
+        run: |
+          set -o pipefail
+          if [ "${{ inputs.debug_log }}" = "true" ]; then
+            make -j1 V=s 2>&1 | tee build.log
+          else
+            make -j"$(nproc)" 2>&1 | tee build.log || make -j1 V=s 2>&1 | tee -a build.log
           fi
 
       - name: Package sysupgrade tar bundle
         if: success()
         run: |
           set -euo pipefail
+          cp -f /tmp/air6-btf-stage/vmlinux-*.btf.elf bin/targets/mediatek/mt6990/
           cd bin/targets/mediatek/mt6990/
-          BOOT_IMG=$(find . -maxdepth 1 -name '*boot.img' | head -n1)
+          BOOT_IMG=$(find . -maxdepth 1 -name '*squashfs-boot.img' -o -name '*boot.img' | sort | head -n1)
           ROOTFS_IMG="rootfs.img"
-          cp -f "$BOOT_IMG" boot.img
+          [ "$(basename "$BOOT_IMG")" = "boot.img" ] || cp -f "$BOOT_IMG" boot.img
           tar -cvf openwrt-softbank-air6-tar.bin boot.img "$ROOTFS_IMG"
-          rm -f boot.img
-          sha256sum openwrt-softbank-air6-tar.bin *boot.img "$ROOTFS_IMG" > sha256sums.air6.txt
+          sha256sum openwrt-softbank-air6-tar.bin *boot.img "$ROOTFS_IMG" vmlinux-*.btf.elf > sha256sums.air6.txt
           cat sha256sums.air6.txt
 
       - name: Summarize build outputs
