@@ -80,6 +80,8 @@ jobs:
           cp -f .config .config.seed
           make defconfig
           cat >> .config << 'EOF'
+          CONFIG_KERNEL_DEBUG_INFO=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
           # CONFIG_KERNEL_DEBUG_INFO_BTF is not set
           # CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES is not set
           # CONFIG_KERNEL_BPF_EVENTS is not set
@@ -144,12 +146,16 @@ jobs:
 
       - name: Build host tools & cross-toolchain
         run: |
-          # Preserve cached host tool stamps after make download
-          if [ -d staging_dir/host/stamp ]; then
-            find staging_dir/host* -path '*/stamp/*' -exec touch {} + 2>/dev/null || true
-          fi
-          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ] && [ -d staging_dir/toolchain-aarch64_cortex-a53_gcc-14.4.0_musl/stamp ]; then
-            find staging_dir/toolchain* -path '*/stamp/*' -exec touch {} + 2>/dev/null || true
+          if [ "${{ steps.cache-toolchain.outputs.cache-hit }}" = "true" ]; then
+            echo "Restored exact v2 toolchain cache; refreshing stamp mtimes in dependency order..."
+            mkdir -p staging_dir/target-aarch64_cortex-a53_musl/stamp build_dir/target-aarch64_cortex-a53_musl/stamp
+            touch staging_dir/target-aarch64_cortex-a53_musl/.prepared staging_dir/host/.prepared
+            sleep 1
+            find build_dir/host* build_dir/toolchain* -maxdepth 3 -name '.*' -exec touch {} + 2>/dev/null || true
+            sleep 1
+            find staging_dir/host/stamp staging_dir/toolchain*/stamp -name '.*' ! -name '.tools_compile*' ! -name '.toolchain_compile*' -exec touch {} + 2>/dev/null || true
+            sleep 1
+            touch staging_dir/host/stamp/.tools_compile* staging_dir/toolchain*/stamp/.toolchain_compile* 2>/dev/null || true
           fi
           make tools/compile -j"$(nproc)" || make tools/compile -j1 V=s
           make toolchain/compile -j"$(nproc)" || make toolchain/compile -j1 V=s
@@ -192,11 +198,19 @@ jobs:
           KVER=$(cat "$LINUX_BUILD/include/config/kernel.release")
           echo "Generating detached ELF BTF for kernel $KVER from $VMLINUX..."
           cp -f "$VMLINUX" /tmp/vmlinux.btf.work
-          pahole -J /tmp/vmlinux.btf.work
+          if ! pahole -J --btf_gen_floats --lang_exclude=rust /tmp/vmlinux.btf.work; then
+            echo "Host pahole failed on GCC 14 DWARF; building OpenWrt tools/dwarves pahole and retrying..."
+            make tools/dwarves/compile -j"$(nproc)" || make tools/dwarves/compile -j1 V=s
+            cp -f "$VMLINUX" /tmp/vmlinux.btf.work
+            staging_dir/host/bin/pahole -J --btf_gen_floats --lang_exclude=rust /tmp/vmlinux.btf.work
+          fi
           OBJCOPY_BIN=$(which llvm-objcopy || which aarch64-openwrt-linux-musl-objcopy || which objcopy)
           mkdir -p files/usr/lib/debug/boot files/etc/dae /tmp/air6-btf-stage
           "$OBJCOPY_BIN" --only-section=.BTF --set-section-flags .BTF=alloc,readonly /tmp/vmlinux.btf.work "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf"
           rm -f /tmp/vmlinux.btf.work
+          BTF_SIZE=$(stat -c%s "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf")
+          echo "Detached ELF BTF size: $BTF_SIZE bytes"
+          [ "$BTF_SIZE" -gt 500000 ] || { echo "ERROR: BTF ELF unexpectedly small ($BTF_SIZE bytes)!" >&2; exit 1; }
           cp -f "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf" "files/usr/lib/debug/boot/vmlinux-${KVER}"
           chmod 0644 "files/usr/lib/debug/boot/vmlinux-${KVER}"
           ln -sfn "vmlinux-${KVER}" files/usr/lib/debug/boot/vmlinux
