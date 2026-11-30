@@ -1,4 +1,11 @@
 #!/bin/sh
+case "$2" in
+ '/usr/bin/ucode /usr/share/air6-cpe/update.uc ramflash '*)
+  exec >/dev/console 2>&1
+  echo 'AIR6: stage2 entered'
+  trap 'echo AIR6_STAGE2_EXIT=$? >/dev/console; sleep 10' EXIT
+  ;;
+esac
 
 . /lib/functions.sh
 . /lib/functions/system.sh
@@ -32,7 +39,7 @@ supivot() { # <new_root> <old_root>
 	return 0
 }
 
-switch_to_ramfs() {
+prepare_ramfs() {
 	RAMFS_COPY_LOSETUP="$(command -v /usr/sbin/losetup)"
 	RAMFS_COPY_LVM="$(command -v lvm)"
 
@@ -61,6 +68,10 @@ switch_to_ramfs() {
 	mkdir -p $RAM_ROOT/var/lock
 
 	[ -L "/lib64" ] && ln -s /lib $RAM_ROOT/lib64
+}
+
+switch_to_ramfs() {
+	[ "$AIR6_RAMFS_PREPARED" = 1 ] || prepare_ramfs
 
 	supivot $RAM_ROOT /mnt || {
 		v "Failed to switch over to ramfs. Please reboot."
@@ -84,6 +95,7 @@ switch_to_ramfs() {
 		/bin/mount -o noatime,remount,ro /overlay
 		/bin/umount -l /overlay
 	}
+	return 0
 }
 
 kill_remaining() { # [ <signal> [ <loop> ] ]
@@ -131,6 +143,27 @@ kill_remaining() { # [ <signal> [ <loop> ] ]
 		}
 	done
 }
+
+# AIR6 vendor modem daemons can trigger a platform watchdog when terminated.
+# Only an authenticated signed update command may defer their shutdown.
+case "$COMMAND" in
+    '/usr/bin/ucode /usr/share/air6-cpe/update.uc ramflash '*)
+        [ "$IMAGE" = /tmp/air6-update/upload.tar ] || exit 1
+        /usr/bin/ucode /usr/share/air6-cpe/update.uc check "${COMMAND##* }" || exit 1
+        echo 'AIR6: preparing RAM runtime before pausing services' > /dev/console
+        prepare_ramfs
+        AIR6_RAMFS_PREPARED=1
+        # logd is paused below; logger would block on its full socket.
+        v() { echo "$*" > /dev/console; }
+        echo 'AIR6: RAM runtime ready; pausing userspace' > /dev/console
+        sync
+        kill_remaining STOP
+        echo 'AIR6: userspace paused; pivoting root' > /dev/console
+        switch_to_ramfs || exit 1
+        echo 'AIR6: detached RAM root; rechecking signed images' > /dev/console
+        exec /bin/busybox ash -c "$COMMAND; rc=\$?; cat /tmp/air6-update/status.json >/dev/console; echo AIR6_WORKER_RC=\$rc >/dev/console; sleep 15; exit \$rc"
+        ;;
+esac
 
 indicate_upgrade
 

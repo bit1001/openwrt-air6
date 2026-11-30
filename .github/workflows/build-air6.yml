@@ -88,19 +88,32 @@ jobs:
           # CONFIG_PACKAGE_wpad-basic-openssl is not set
           # CONFIG_PACKAGE_wpad-openssl is not set
           # CONFIG_PACKAGE_wpad-mbedtls is not set
+          CONFIG_AUDIO_SUPPORT=y
+          CONFIG_PACKAGE_alsa-lib=y
           CONFIG_PACKAGE_hostapd-common=y
           CONFIG_PACKAGE_hostapd-openssl=y
           CONFIG_PACKAGE_hostapd-utils=y
+          CONFIG_PACKAGE_air6-modem-chain-only=y
           CONFIG_PACKAGE_air6-fullband-patch=y
+          CONFIG_PACKAGE_air6-modem-manager=y
+          CONFIG_PACKAGE_luci-app-air6-modem=y
+          CONFIG_PACKAGE_luci-app-air6-slot=y
+          CONFIG_PACKAGE_air6-cpe-ui=y
+          CONFIG_PACKAGE_air6-boot-confirm=y
           CONFIG_PACKAGE_air6-dae=y
           CONFIG_PACKAGE_kdae-panel=y
+          CONFIG_PACKAGE_rpcd-mod-rpcsys=y
+          CONFIG_PACKAGE_uhttpd-mod-ucode=y
           CONFIG_SDK=y
           EOF
           make defconfig
 
           echo "=== Verified Target Architecture & Key Packages ==="
-          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_KERNEL_DEBUG_INFO_BTF|^CONFIG_PACKAGE_(air6-fullband-patch|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|hostapd-openssl)=' .config
+          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_AUDIO_SUPPORT=|^CONFIG_PACKAGE_(air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
+          for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-cpe-ui air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
+            grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: ${pkg} was not enabled in .config!" >&2; exit 1; }
+          done
 
       - name: Restore host tools & toolchain cache
         id: cache-toolchain
