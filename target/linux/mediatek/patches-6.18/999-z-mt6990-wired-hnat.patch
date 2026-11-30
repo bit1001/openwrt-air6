@@ -100,4 +100,4 @@
 +			goto skip_rx;
  
  		if (eth->ppe[ppe_idx] && reason == MTK_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
- 			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash, -1, 0);
+ 			mtk_ppe_check_skb(eth->ppe[ppe_idx], skb, hash);

@@ -23,18 +23,16 @@ networking platforms unchanged.
  	MTK_CLK_MAX
  };
  
-@@ -1056,6 +1062,7 @@ enum mkt_eth_capabilities {
+@@ -1040,5 +1040,6 @@ enum mkt_eth_capabilities {
  	MTK_XGMAC_V2_BIT,
  	MTK_36BIT_DMA_BIT,
- 	MTK_GMAC_EEE_BIT,
 +	MTK_SOC_MT6990_BIT,
  
  	/* MUX BITS*/
  	MTK_ETH_MUX_GDM1_TO_GMAC1_ESW_BIT,
-@@ -1106,6 +1113,7 @@ enum mkt_eth_capabilities {
+@@ -1089,5 +1090,6 @@ enum mkt_eth_capabilities {
  #define MTK_XGMAC_V2		BIT_ULL(MTK_XGMAC_V2_BIT)
  #define MTK_36BIT_DMA	BIT_ULL(MTK_36BIT_DMA_BIT)
- #define MTK_GMAC_EEE		BIT_ULL(MTK_GMAC_EEE_BIT)
 +#define MTK_SOC_MT6990		BIT_ULL(MTK_SOC_MT6990_BIT)
  
  #define MTK_ETH_MUX_GDM1_TO_GMAC1_ESW		\

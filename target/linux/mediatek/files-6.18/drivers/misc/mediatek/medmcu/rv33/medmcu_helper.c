@@ -3228,23 +3228,9 @@ static struct platform_driver mtk_medmcu_device = {
 	},
 };
 
-static int scp_ipi_syscore_dbg_suspend_cb(void *data)
-{
-	return scp_ipi_syscore_dbg_suspend();
-}
-
-static void scp_ipi_syscore_dbg_resume_cb(void *data)
-{
-	scp_ipi_syscore_dbg_resume();
-}
-
-static const struct syscore_ops scp_ipi_dbg_syscore_ops = {
-	.suspend = scp_ipi_syscore_dbg_suspend_cb,
-	.resume = scp_ipi_syscore_dbg_resume_cb,
-};
-
-static struct syscore scp_ipi_dbg_syscore = {
-	.ops = &scp_ipi_dbg_syscore_ops,
+static struct syscore_ops scp_ipi_dbg_syscore_ops = {
+	.suspend = scp_ipi_syscore_dbg_suspend,
+	.resume = scp_ipi_syscore_dbg_resume,
 };
 
 static int aee_parse_chosen(void)
@@ -3421,7 +3407,7 @@ static int __init medmcu_init(void)
 
 	scp_recovery_init();
 
-	register_syscore(&scp_ipi_dbg_syscore);
+	register_syscore_ops(&scp_ipi_dbg_syscore_ops);
 
 	driver_init_done = true;
 

@@ -907,23 +907,9 @@ void hsapif_cldma_sysresume(void)
 #endif
 }
 
-static int hsapif_cldma_syssuspend_cb(void *data)
-{
-	return hsapif_cldma_syssuspend();
-}
-
-static void hsapif_cldma_sysresume_cb(void *data)
-{
-	hsapif_cldma_sysresume();
-}
-
-static const struct syscore_ops hsapif_sysops = {
-        .suspend = hsapif_cldma_syssuspend_cb,
-        .resume = hsapif_cldma_sysresume_cb,
-};
-
-static struct syscore hsapif_syscore = {
-        .ops = &hsapif_sysops,
+static struct syscore_ops hsapif_sysops = {
+        .suspend = hsapif_cldma_syssuspend,
+        .resume = hsapif_cldma_sysresume,
 };
 
 void hsapif_obtain_wakelock(void) {
@@ -1038,7 +1024,7 @@ static int cldma_hif_init(struct ccci_md_cd_ctrl *md_ctrl)
 #endif
 
 	/* register SYS CORE suspend resume call back */
-	register_syscore(&hsapif_syscore);
+	register_syscore_ops(&hsapif_sysops);
 
 	md_ctrl->tx_busy_warn_cnt = 0;
 

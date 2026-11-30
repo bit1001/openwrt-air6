@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      build_sdk:
+        description: "Also package the OpenWrt SDK archive"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -92,8 +97,9 @@ jobs:
           # CONFIG_KERNEL_DYNAMIC_FTRACE is not set
           # CONFIG_KERNEL_MPTCP is not set
           # CONFIG_KERNEL_MPTCP_IPV6 is not set
-          # CONFIG_KERNEL_IO_URING is not set
+          CONFIG_KERNEL_IO_URING=y
           # CONFIG_KERNEL_WERROR is not set
+          # CONFIG_PACKAGE_kmod-nft-fullcone is not set
           # CONFIG_PACKAGE_dae is not set
           # CONFIG_PACKAGE_wpad-basic-mbedtls is not set
           # CONFIG_PACKAGE_wpad-basic-openssl is not set
@@ -115,8 +121,10 @@ jobs:
           CONFIG_PACKAGE_kdae-panel=y
           CONFIG_PACKAGE_rpcd-mod-rpcsys=y
           CONFIG_PACKAGE_uhttpd-mod-ucode=y
-          CONFIG_SDK=y
           EOF
+          if [ "${{ inputs.build_sdk }}" = "true" ]; then
+            echo "CONFIG_SDK=y" >> .config
+          fi
           make defconfig
 
           echo "=== Verified Target Architecture & Key Packages ==="
@@ -196,6 +204,8 @@ jobs:
           LINUX_BUILD=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -maxdepth 1 -type d -name 'linux-6.18*' | head -n1)
           VMLINUX="$LINUX_BUILD/vmlinux"
           KVER=$(cat "$LINUX_BUILD/include/config/kernel.release")
+          echo "Verified kernel.release = $KVER"
+          [ "$KVER" = "6.18.51" ] || { echo "ERROR: Expected kernel 6.18.51 to match signed boot_b, got $KVER!" >&2; exit 1; }
           echo "Generating detached ELF BTF for kernel $KVER from $VMLINUX..."
           cp -f "$VMLINUX" /tmp/vmlinux.btf.work
           if ! pahole -J --btf_gen_floats --lang_exclude=rust /tmp/vmlinux.btf.work; then
@@ -230,13 +240,21 @@ jobs:
         if: success()
         run: |
           set -euo pipefail
+          echo "=== Verifying built .ko module vermagic against signed 6.18.51 kernel ==="
+          for ko in $(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name 'mt_wifi.ko' -o -name 'hwnat.ko' -o -name 'cfg80211.ko' -o -name 'cls_bpf.ko' -o -name 'act_bpf.ko' | sort -u); do
+            vm=$(strings "$ko" | grep '^vermagic=' | head -n1)
+            echo "  $ko -> $vm"
+            echo "$vm" | grep -q '^vermagic=6.18.51 SMP mod_unload aarch64' || { echo "ERROR: vermagic mismatch in $ko: $vm" >&2; exit 1; }
+          done
           cp -f /tmp/air6-btf-stage/vmlinux-*.btf.elf bin/targets/mediatek/mt6990/
           cd bin/targets/mediatek/mt6990/
-          BOOT_IMG=$(find . -maxdepth 1 -name '*squashfs-boot.img' -o -name '*boot.img' | sort | head -n1)
+          [ -f boot.img ] || cp -f *squashfs-boot.img boot.img
+          BOOT_SZ=$(stat -c%s boot.img)
+          echo "Signed boot.img size: $BOOT_SZ bytes"
+          [ "$BOOT_SZ" = "6852608" ] || { echo "ERROR: Expected signed boot.img (6852608 B), got $BOOT_SZ B" >&2; exit 1; }
           ROOTFS_IMG="rootfs.img"
-          [ "$(basename "$BOOT_IMG")" = "boot.img" ] || cp -f "$BOOT_IMG" boot.img
           tar -cvf openwrt-softbank-air6-tar.bin boot.img "$ROOTFS_IMG"
-          sha256sum openwrt-softbank-air6-tar.bin *boot.img "$ROOTFS_IMG" vmlinux-*.btf.elf > sha256sums.air6.txt
+          sha256sum openwrt-softbank-air6-tar.bin *boot*.img "$ROOTFS_IMG" vmlinux-*.btf.elf > sha256sums.air6.txt
           cat sha256sums.air6.txt
 
       - name: Summarize build outputs
@@ -292,7 +310,7 @@ jobs:
 
       - name: Upload SDK artifact
         uses: actions/upload-artifact@v4
-        if: success()
+        if: success() && inputs.build_sdk == true
         with:
           name: immortalwrt-air6-sdk
           path: bin/targets/mediatek/mt6990/openwrt-sdk-*.tar.zst
