@@ -88,7 +88,7 @@ jobs:
           # CONFIG_PACKAGE_wpad-basic-openssl is not set
           # CONFIG_PACKAGE_wpad-openssl is not set
           # CONFIG_PACKAGE_wpad-mbedtls is not set
-          CONFIG_AUDIO_SUPPORT=y
+          CONFIG_PACKAGE_audio-support=y
           CONFIG_PACKAGE_alsa-lib=y
           CONFIG_PACKAGE_hostapd-common=y
           CONFIG_PACKAGE_hostapd-openssl=y
@@ -109,7 +109,7 @@ jobs:
           make defconfig
 
           echo "=== Verified Target Architecture & Key Packages ==="
-          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_AUDIO_SUPPORT=|^CONFIG_PACKAGE_(air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config
+          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_PACKAGE_(audio-support|alsa-lib|air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
           for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-cpe-ui air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
             grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: ${pkg} was not enabled in .config!" >&2; exit 1; }

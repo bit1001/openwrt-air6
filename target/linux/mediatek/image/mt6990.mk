@@ -22,7 +22,7 @@ define Device/softbank_air6
   KERNEL_ENTRY := 0x80080000
   DEVICE_DTS := mt6990-softbank-air6
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := kmod-cfg80211 libf2fs mkf2fs f2fsck
+  DEVICE_PACKAGES := audio-support kmod-cfg80211 libf2fs mkf2fs f2fsck
   IMAGES += boot.img rootfs.img
   IMAGE/boot.img := air6-android-boot
   IMAGE/rootfs.img := append-rootfs | air6-copy-rootfs
