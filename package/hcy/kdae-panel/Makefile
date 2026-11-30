@@ -35,8 +35,7 @@ define Package/kdae-panel/install
 	$(INSTALL_BIN) ./files/etc/init.d/kdae-panel $(1)/etc/init.d/kdae-panel
 	$(INSTALL_CONF) ./files/etc/config/kdae-panel $(1)/etc/config/kdae-panel
 	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/90-kdae-dae $(1)/etc/hotplug.d/iface/90-kdae-dae
-	printf '/etc/kdae-panel/
-' > $(1)/lib/upgrade/keep.d/kdae-panel
+	echo '/etc/kdae-panel/' > $(1)/lib/upgrade/keep.d/kdae-panel
 
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d $(1)/www/luci-static/resources/view/kdae-panel
 	$(INSTALL_DATA) ./files/usr/share/luci/menu.d/luci-app-kdae-panel.json $(1)/usr/share/luci/menu.d/luci-app-kdae-panel.json

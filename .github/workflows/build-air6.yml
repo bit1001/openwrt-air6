@@ -102,10 +102,39 @@ jobs:
           grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_KERNEL_DEBUG_INFO_BTF|^CONFIG_PACKAGE_(air6-fullband-patch|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|hostapd-openssl)=' .config
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
 
+      - name: Restore host tools & toolchain cache
+        id: cache-toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            staging_dir/host*
+            staging_dir/toolchain*
+            build_dir/host*
+            build_dir/toolchain*
+          key: immortalwrt-mt6990-toolchain-v1-${{ hashFiles('tools/**', 'toolchain/**') }}
+          restore-keys: |
+            immortalwrt-mt6990-toolchain-v1-
+
       - name: Download package sources
         run: |
           make download -j8
           find dl -size -1024c -exec ls -l {} +
+
+      - name: Build host tools & cross-toolchain
+        run: |
+          make tools/compile -j"$(nproc)" || make tools/compile -j1 V=s
+          make toolchain/compile -j"$(nproc)" || make toolchain/compile -j1 V=s
+
+      - name: Save host tools & toolchain cache
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            staging_dir/host*
+            staging_dir/toolchain*
+            build_dir/host*
+            build_dir/toolchain*
+          key: ${{ steps.cache-toolchain.outputs.cache-primary-key }}
 
       - name: Build firmware
         run: |

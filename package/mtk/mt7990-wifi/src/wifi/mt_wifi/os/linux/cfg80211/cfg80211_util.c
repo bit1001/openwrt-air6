@@ -1580,7 +1580,8 @@ VOID CFG80211OS_NewSta(IN PNET_DEV pNetDev,
 #endif
 	}
 
-	cfg80211_new_sta(pNetDev, mac_addr, sinfo, GFP_ATOMIC);
+	if (pNetDev && pNetDev->ieee80211_ptr)
+		cfg80211_new_sta(pNetDev->ieee80211_ptr, mac_addr, sinfo, GFP_ATOMIC);
 	os_free_mem(sinfo);
 }
 
@@ -1593,7 +1594,8 @@ VOID CFG80211OS_Conn_Failed(IN PNET_DEV pNetDev, IN const PUCHAR mac_addr, IN UC
 
 VOID CFG80211OS_DelSta(IN PNET_DEV pNetDev, IN const PUCHAR mac_addr)
 {
-	return cfg80211_del_sta(pNetDev, mac_addr, GFP_ATOMIC);
+	if (pNetDev && pNetDev->ieee80211_ptr)
+		cfg80211_del_sta(pNetDev->ieee80211_ptr, mac_addr, GFP_ATOMIC);
 }
 
 

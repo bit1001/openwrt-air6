@@ -192,7 +192,7 @@ diff --git a/drivers/net/ethernet/mediatek/mtk_ppe_offload.c b/drivers/net/ether
 index df53e16..17b77f2 100755
 --- a/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe_offload.c
-@@ -121,6 +121,39 @@ mtk_flow_get_wdma_info(struct net_device *dev, const u8 *addr, struct mtk_wdma_i
+@@ -121,6 +121,45 @@ mtk_flow_get_wdma_info(struct net_device *dev, const u8 *addr, struct mtk_wdma_i
  	return 0;
  }
  
@@ -207,14 +207,20 @@ index df53e16..17b77f2 100755
 +		       struct mtk_mdma_info *info)
 +{
 +	struct net_device_path_stack stack;
++	struct net_device_path_ctx ctx = {
++		.dev = dev,
++	};
 +	struct net_device_path *path;
 +	int err;
 +
 +	if (!dev)
 +		return -ENODEV;
 +
++	if (addr)
++		ether_addr_copy(ctx.daddr, addr);
++
 +	rcu_read_lock();
-+	err = dev_fill_forward_path(dev, addr, &stack);
++	err = dev_fill_forward_path(&ctx, &stack);
 +	rcu_read_unlock();
 +	if (err)
 +		return err;
@@ -232,7 +238,7 @@ index df53e16..17b77f2 100755
  
  static int
  mtk_flow_mangle_ports(const struct flow_action_entry *act,
-@@ -221,6 +254,7 @@ mtk_flow_set_output_device(struct mtk_eth *eth, struct mtk_foe_entry *foe,
+@@ -221,6 +260,7 @@ mtk_flow_set_output_device(struct mtk_eth *eth, struct mtk_foe_entry *foe,
  			   int *wed_index)
  {
  	struct mtk_wdma_info info = {};
@@ -240,7 +246,7 @@ index df53e16..17b77f2 100755
  	struct mtk_mac *mac;
  	int pse_port, dsa_port, queue;
  	u16 push_vid = 0;
-@@ -249,6 +283,12 @@ mtk_flow_set_output_device(struct mtk_eth *eth, struct mtk_foe_entry *foe,
+@@ -249,6 +289,12 @@ mtk_flow_set_output_device(struct mtk_eth *eth, struct mtk_foe_entry *foe,
  		goto out;
  	}
  
@@ -253,7 +259,7 @@ index df53e16..17b77f2 100755
  	dsa_port = mtk_flow_get_dsa_port(&dev, &push_vid);
  
  	if (dev == eth->netdev[0])
-@@ -310,6 +350,7 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
+@@ -310,6 +356,7 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
  	struct mtk_flow_data data = {};
  	struct mtk_foe_entry foe;
  	struct mtk_flow_entry *entry;
@@ -261,7 +267,7 @@ index df53e16..17b77f2 100755
  	int offload_type = 0;
  	int wed_index = -1;
  	u16 addr_type = 0;
-@@ -520,6 +561,12 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
+@@ -520,6 +567,12 @@ mtk_flow_offload_replace(struct mtk_eth *eth, struct flow_cls_offload *f,
  			return err;
  	}
  
@@ -274,7 +280,7 @@ index df53e16..17b77f2 100755
  	err = mtk_flow_set_output_device(eth, &foe, odev, data.eth.h_dest,
  					 &wed_index);
  	if (err)
-@@ -652,26 +699,43 @@ mtk_eth_setup_tc_block_cb(enum tc_setup_type type, void *type_data, void *cb_pri
+@@ -652,26 +705,43 @@ mtk_eth_setup_tc_block_cb(enum tc_setup_type type, void *type_data, void *cb_pri
  	if (type != TC_SETUP_CLSFLOWER)
  		return -EOPNOTSUPP;
  
@@ -328,7 +334,7 @@ index df53e16..17b77f2 100755
  
  	switch (f->command) {
  	case FLOW_BLOCK_BIND:
-@@ -686,7 +750,7 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
+@@ -686,7 +756,7 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
  
  		flow_block_cb_incref(block_cb);
  		flow_block_cb_add(block_cb, f);
@@ -337,7 +343,7 @@ index df53e16..17b77f2 100755
  		return 0;
  	case FLOW_BLOCK_UNBIND:
  		block_cb = flow_block_cb_lookup(f->block, cb, dev);
-@@ -703,6 +767,21 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
+@@ -703,6 +773,21 @@ mtk_eth_setup_tc_block(struct net_device *dev, struct flow_block_offload *f)
  	}
  }
  
@@ -359,7 +365,7 @@ index df53e16..17b77f2 100755
  int mtk_eth_setup_tc(struct net_device *dev, enum tc_setup_type type,
  		     void *type_data)
  {
-@@ -715,9 +794,38 @@ int mtk_eth_setup_tc(struct net_device *dev, enum tc_setup_type type,
+@@ -715,9 +800,38 @@ int mtk_eth_setup_tc(struct net_device *dev, enum tc_setup_type type,
  	}
  }
  

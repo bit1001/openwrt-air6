@@ -5701,9 +5701,23 @@ static struct ccci_hif_ops ccci_hif_dpmaif_ops = {
 	.debug = &dpmaif_debug,
 };
 
-static struct syscore_ops dpmaif_sysops = {
-	.suspend = dpmaif_syssuspend,
-	.resume = dpmaif_sysresume,
+static int dpmaif_syssuspend_cb(void *data)
+{
+	return dpmaif_syssuspend();
+}
+
+static void dpmaif_sysresume_cb(void *data)
+{
+	dpmaif_sysresume();
+}
+
+static const struct syscore_ops dpmaif_sysops = {
+	.suspend = dpmaif_syssuspend_cb,
+	.resume = dpmaif_sysresume_cb,
+};
+
+static struct syscore dpmaif_syscore = {
+	.ops = &dpmaif_sysops,
 };
 
 /* =======================================================
@@ -5950,7 +5964,7 @@ int ccci_dpmaif_hif_init(struct device *dev)
 #endif
 	ccci_hif_register(DPMAIF_HIF_ID, (void *)dpmaif_ctrl,
 		&ccci_hif_dpmaif_ops);
-	register_syscore_ops(&dpmaif_sysops);
+	register_syscore(&dpmaif_syscore);
 	//mtk_ccci_speed_monitor_init(dev);
 	#if defined(_DPMAIF_MED_SUPPORT_) && defined(CONFIG_MTK_TINYSYS_MEDMCU_SUPPORT)
 	/*register MEDMCU notify*/

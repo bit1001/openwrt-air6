@@ -1371,9 +1371,23 @@ void ccci_modem_sysresume(void)
 }
 
 
-static struct syscore_ops ccci_modem_sysops = {
-	.suspend = ccci_modem_syssuspend,
-	.resume = ccci_modem_sysresume,
+static int ccci_modem_syssuspend_cb(void *data)
+{
+	return ccci_modem_syssuspend();
+}
+
+static void ccci_modem_sysresume_cb(void *data)
+{
+	ccci_modem_sysresume();
+}
+
+static const struct syscore_ops ccci_modem_sysops = {
+	.suspend = ccci_modem_syssuspend_cb,
+	.resume = ccci_modem_sysresume_cb,
+};
+
+static struct syscore ccci_modem_syscore = {
+	.ops = &ccci_modem_sysops,
 };
 
 /* AIR6 Stage5N: use the kernel DMA_BIT_MASK() definition. */
@@ -1428,7 +1442,7 @@ int ccci_modem_init_common(struct platform_device *plat_dev,
 		md->hif_flag = (1 << MD1_NET_HIF | 1 << MD1_NORMAL_HIF);
 
 	/* register SYS CORE suspend resume call back */
-	register_syscore_ops(&ccci_modem_sysops);
+	register_syscore(&ccci_modem_syscore);
 
 	/* add sysfs entries */
 	md_cd_sysfs_init(md);

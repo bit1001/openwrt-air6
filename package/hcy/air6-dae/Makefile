@@ -48,8 +48,7 @@ define Package/air6-dae/install
 	chmod 0600 $(1)/etc/dae/config.dae
 	$(INSTALL_BIN) ./files/dae.init $(1)/etc/init.d/dae
 	$(INSTALL_DATA) ./files/80-dae-ebpf $(1)/etc/modules.d/80-dae-ebpf
-	printf '/etc/dae/
-' > $(1)/lib/upgrade/keep.d/air6-dae
+	echo '/etc/dae/' > $(1)/lib/upgrade/keep.d/air6-dae
 endef
 
 define Package/air6-dae/postinst
