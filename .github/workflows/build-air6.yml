@@ -56,6 +56,25 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+          # Prevent ImmortalWrt luci-app-firewall / firewall4 from pulling out-of-tree kmod-nft-fullcone
+          for mf in feeds/luci/applications/luci-app-firewall/Makefile package/network/config/firewall4/Makefile; do
+            if [ -f "$mf" ]; then
+              sed -i 's/+PACKAGE_luci-app-firewall:kmod-nft-fullcone//g; s/+kmod-nft-fullcone//g; s/+FIREWALL4_DSCP_REMARK:kmod-nft-fullcone//g' "$mf"
+            fi
+          done
+
+          # Guarantee pure LF line endings across kernel config and overlay scripts (kconfig.pl rejects =y\r!)
+          python3 - << 'PY'
+          from pathlib import Path
+          for root in [Path("target/linux/mediatek"), Path("files"), Path("package/hcy"), Path("scripts"), Path(".config")]:
+              targets = [root] if root.is_file() else list(root.rglob("*"))
+              for p in targets:
+                  if p.is_file() and not p.is_symlink():
+                      raw = p.read_bytes()
+                      if b"\x00" not in raw[:8192] and b"\r" in raw:
+                          p.write_bytes(raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+          PY
+
           # Enable encryption dropdown and WPA2/WPA3 key fields for mt_dbdc / mtkwifi in ImmortalWrt LuCI
           WJS="feeds/luci/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js"
           if [ -f "$WJS" ]; then
@@ -133,6 +152,7 @@ jobs:
           grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_KERNEL_(KALLSYMS|BPF_EVENTS|KPROBES|FTRACE|MPTCP)|^CONFIG_PACKAGE_(audio-support|alsa-lib|air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config || true
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
           grep -qx 'CONFIG_KERNEL_KALLSYMS=y' .config
+          ! grep -qx 'CONFIG_PACKAGE_kmod-nft-fullcone=y' .config || { echo "ERROR: kmod-nft-fullcone must not be enabled!" >&2; exit 1; }
           for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-cpe-ui air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
             grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: ${pkg} was not enabled in .config!" >&2; exit 1; }
           done
@@ -209,6 +229,11 @@ jobs:
           KVER=$(cat "$LINUX_BUILD/include/config/kernel.release")
           echo "Verified kernel.release = $KVER"
           [ "$KVER" = "6.18.51" ] || { echo "ERROR: Expected kernel 6.18.51 to match signed boot_b, got $KVER!" >&2; exit 1; }
+          echo "=== Verifying MT6990 built-in (=y) Kconfig symbols in $LINUX_BUILD/.config ==="
+          for sym in CONFIG_HW_NAT CONFIG_SLUB_DEBUG CONFIG_MTK_NET_CCMNI CONFIG_MTK_ECCCI_DRIVER CONFIG_NETFILTER_XT_TARGET_FLOWOFFLOAD CONFIG_F2FS_FS CONFIG_EXT4_FS CONFIG_I2C CONFIG_PHY_MTK_TPHY CONFIG_KALLSYMS; do
+            grep -qx "${sym}=y" "$LINUX_BUILD/.config" || { echo "ERROR: ${sym}=y missing in $LINUX_BUILD/.config!" >&2; grep "${sym}" "$LINUX_BUILD/.config" || true; exit 1; }
+          done
+          [ ! -f "$LINUX_BUILD/fs/f2fs/f2fs.ko" ] || { echo "ERROR: f2fs was built as module instead of built-in!" >&2; exit 1; }
           EARLY_KO=$(find "$LINUX_BUILD" -name '*.ko' -type f -print -quit)
           if [ -n "$EARLY_KO" ]; then
             EARLY_MSZ=$(readelf -SW "$EARLY_KO" | awk '$2 == ".gnu.linkonce.this_module" {print $6}')
@@ -250,7 +275,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "=== Verifying built .ko module vermagic & 704-byte (0x2c0) struct module ABI ==="
-          for ko in $(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name 'mt_wifi.ko' -o -name 'hwnat.ko' -o -name 'cfg80211.ko' -o -name 'cls_bpf.ko' -o -name 'act_bpf.ko' | sort -u); do
+          [ -d "$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -maxdepth 2 -type d -name 'backports-6.18.26' -print -quit)" ] || { echo "ERROR: Expected mac80211 backports-6.18.26!" >&2; exit 1; }
+          for f in build_dir/target-aarch64*/root-mediatek/etc/rc.d/*; do
+            case "$f" in *$'\r'*) echo "ERROR: CR character in rc.d filename: $f" >&2; exit 1 ;; esac
+          done
+          for ko in $(find build_dir/target-aarch64*/linux-mediatek_mt6990 package/mtk/mt7990-wifi -name 'mt_wifi.ko' -o -name 'hwnat.ko' -o -name 'cfg80211.ko' -o -name 'cls_bpf.ko' -o -name 'act_bpf.ko' | sort -u); do
             vm=$(strings "$ko" | awk '/^vermagic=/ && !f {print; f=1}')
             msz=$(readelf -SW "$ko" | awk '$2 == ".gnu.linkonce.this_module" {print $6}')
             echo "  $ko -> $vm | this_module=0x$msz"

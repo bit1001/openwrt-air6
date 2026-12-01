@@ -17296,105 +17296,6 @@ static void mtk618_end_cac(struct wiphy *wiphy, struct net_device *dev,
 }
 #endif
 
-static int mtk72_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
-                             const u8 *mac, struct station_info *sinfo)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
- return CFG80211_OpsStaGet(wiphy, wdev->netdev, mac, sinfo);
-}
-static int mtk72_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
-                              int idx, u8 *mac, struct station_info *sinfo)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
- return CFG80211_OpsStaDump(wiphy, wdev->netdev, idx, mac, sinfo);
-}
-static int mtk72_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
-                         int link_id, u8 key_index, bool pairwise,
-                         const u8 *mac_addr, struct key_params *params)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
-#if defined(CFG_CFG80211_VERSION) && (KERNEL_VERSION(6, 1, 0) <= CFG_CFG80211_VERSION)
- return CFG80211_OpsKeyAdd(wiphy, wdev->netdev, link_id, key_index, pairwise, mac_addr, params);
-#else
- return CFG80211_OpsKeyAdd(wiphy, wdev->netdev, key_index, pairwise, mac_addr, params);
-#endif
-}
-static int mtk72_get_key(struct wiphy *wiphy, struct wireless_dev *wdev,
-                         int link_id, u8 key_index, bool pairwise,
-                         const u8 *mac_addr, void *cookie,
-                         void (*callback)(void *cookie, struct key_params *))
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
-#if defined(CFG_CFG80211_VERSION) && (KERNEL_VERSION(6, 1, 0) <= CFG_CFG80211_VERSION)
- return CFG80211_OpsKeyGet(wiphy, wdev->netdev, link_id, key_index, pairwise, mac_addr, cookie, callback);
-#else
- return CFG80211_OpsKeyGet(wiphy, wdev->netdev, key_index, pairwise, mac_addr, cookie, callback);
-#endif
-}
-static int mtk72_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
-                         int link_id, u8 key_index, bool pairwise,
-                         const u8 *mac_addr)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
-#if defined(CFG_CFG80211_VERSION) && (KERNEL_VERSION(6, 1, 0) <= CFG_CFG80211_VERSION)
- return CFG80211_OpsKeyDel(wiphy, wdev->netdev, link_id, key_index, pairwise, mac_addr);
-#else
- return CFG80211_OpsKeyDel(wiphy, wdev->netdev, key_index, pairwise, mac_addr);
-#endif
-}
-#ifdef BCN_PROTECTION_SUPPORT
-#if (KERNEL_VERSION(5, 7, 0) <= LINUX_VERSION_CODE) || defined(BACKPORT_NOSTDINC)
-static int mtk72_set_default_beacon_key(struct wiphy *wiphy,
-                                        struct wireless_dev *wdev,
-                                        int link_id, u8 key_index)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
-#if defined(CFG_CFG80211_VERSION) && (KERNEL_VERSION(6, 1, 0) <= CFG_CFG80211_VERSION)
- return CFG80211_OpsDefaultBeaconKeySet(wiphy, wdev->netdev, link_id, key_index);
-#else
- return CFG80211_OpsDefaultBeaconKeySet(wiphy, wdev->netdev, key_index);
-#endif
-}
-#endif
-#endif
-#ifdef DOT11W_PMF_SUPPORT
-static int mtk72_set_default_mgmt_key(struct wiphy *wiphy,
-                                      struct wireless_dev *wdev,
-                                      int link_id, u8 key_index)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
-#if defined(CFG_CFG80211_VERSION) && (KERNEL_VERSION(6, 1, 0) <= CFG_CFG80211_VERSION)
- return CFG80211_OpsMgmtKeyDefaultSet(wiphy, wdev->netdev, link_id, key_index);
-#else
- return CFG80211_OpsMgmtKeyDefaultSet(wiphy, wdev->netdev, key_index);
-#endif
-}
-#endif
-static int mtk72_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
-                                   struct ieee80211_channel *chan,
-                                   unsigned int duration, u64 *cookie,
-                                   const u8 *rx_addr)
-{
- (void)rx_addr;
- return CFG80211_OpsRemainOnChannel(wiphy, wdev, chan, duration, cookie);
-}
-static int mtk72_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
-                             struct station_del_parameters *params)
-{
- return CFG80211_OpsStaDel(wiphy, wdev ? wdev->netdev : NULL, params);
-}
-static int mtk72_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
-                             const u8 *mac, struct station_parameters *params)
-{
- return CFG80211_OpsStaAdd(wiphy, wdev ? wdev->netdev : NULL, mac, params);
-}
-static int mtk72_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
-                                const u8 *mac, struct station_parameters *params)
-{
- if (!wdev || !wdev->netdev) return -ENODEV;
- return CFG80211_OpsStaChg(wiphy, wdev->netdev, mac, params);
-}
-
 struct cfg80211_ops CFG80211_Ops = {
 #ifdef CONFIG_AP_SUPPORT
 	.set_bitrate_mask = CFG80211_SetBitRate,
@@ -17439,28 +17340,28 @@ struct cfg80211_ops CFG80211_Ops = {
 	/* configure WLAN power management */
 	.set_power_mgmt				= NULL,
 	/* get station information for the station identified by @mac */
-	.get_station				= mtk72_get_station,
+	.get_station				= CFG80211_OpsStaGet,
 	/* dump station callback */
-	.dump_station				= mtk72_dump_station,
+	.dump_station				= CFG80211_OpsStaDump,
 	/* notify that wiphy parameters have changed */
 	.set_wiphy_params			= mtk618_wiphy_params,
 	/* add a key with the given parameters */
-	.add_key					= mtk72_add_key,
+	.add_key					= CFG80211_OpsKeyAdd,
 	/* get information about the key with the given parameters */
-	.get_key					= mtk72_get_key,
+	.get_key					= CFG80211_OpsKeyGet,
 	/* remove a key given the @mac_addr */
-	.del_key					= mtk72_del_key,
+	.del_key					= CFG80211_OpsKeyDel,
 	/* set the default key on an interface */
 	.set_default_key			= CFG80211_OpsKeyDefaultSet,
 #ifdef BCN_PROTECTION_SUPPORT
 #if (KERNEL_VERSION(5, 7, 0) <= LINUX_VERSION_CODE) || defined(BACKPORT_NOSTDINC)
 	/*set default beacon key */
-	.set_default_beacon_key                 = mtk72_set_default_beacon_key,
+	.set_default_beacon_key                 = CFG80211_OpsDefaultBeaconKeySet,
 #endif
 #endif /*BCN_PROTECTION_SUPPORT*/
 #ifdef DOT11W_PMF_SUPPORT
 	/* set the default mgmt key on an interface */
-	.set_default_mgmt_key		= mtk72_set_default_mgmt_key,
+	.set_default_mgmt_key		= CFG80211_OpsMgmtKeyDefaultSet,
 #endif /*DOT11W_PMF_SUPPORT*/
 	/* connect to the ESS with the specified parameters */
 	.connect					= CFG80211_OpsConnect,
@@ -17489,7 +17390,7 @@ struct cfg80211_ops CFG80211_Ops = {
 	 *	channel for the specified duration to complete an off-channel
 	 *	operation (e.g., public action frame exchange).
 	 */
-	.remain_on_channel			= mtk72_remain_on_channel,
+	.remain_on_channel			= CFG80211_OpsRemainOnChannel,
 	/* cancel an on-going remain-on-channel operation */
 	.cancel_remain_on_channel	=  CFG80211_OpsCancelRemainOnChannel,
 	.mgmt_tx                    = CFG80211_OpsMgmtTx,
@@ -17516,9 +17417,9 @@ struct cfg80211_ops CFG80211_Ops = {
 	/* get current antenna configuration from device (tx_ant, rx_ant) */
 	.get_antenna				= mtk618_get_antenna,
 	.change_bss                             = CFG80211_OpsChangeBss,
-	.del_station                            = mtk72_del_station,
-	.add_station                            = mtk72_add_station,
-	.change_station                         = mtk72_change_station,
+	.del_station                            = CFG80211_OpsStaDel,
+	.add_station                            = CFG80211_OpsStaAdd,
+	.change_station                         = CFG80211_OpsStaChg,
 	/* .set_bitrate_mask                       = CFG80211_OpsBitrateSet, */
 #if defined(CONFIG_NL80211_TESTMODE) && defined(HOSTAPD_PMKID_IN_DRIVER_SUPPORT)
 	.testmode_cmd			= CFG80211_OpsTestModeCmd,
