@@ -16,7 +16,7 @@ start_service()
 	echo "start mipc_submonitor"
 	procd_open_instance mipc_submonitor
 	procd_set_param command /usr/bin/mipc_submonitor
-	procd_set_param respawn
+	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance

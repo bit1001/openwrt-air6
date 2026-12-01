@@ -85,6 +85,8 @@ jobs:
           cp -f .config .config.seed
           make defconfig
           cat >> .config << 'EOF'
+          CONFIG_STRIP_KERNEL_EXPORTS=y
+          # CONFIG_KERNEL_KALLSYMS is not set
           CONFIG_KERNEL_DEBUG_INFO=y
           # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
           # CONFIG_KERNEL_DEBUG_INFO_BTF is not set
@@ -95,8 +97,8 @@ jobs:
           # CONFIG_KERNEL_FTRACE is not set
           # CONFIG_KERNEL_FUNCTION_TRACER is not set
           # CONFIG_KERNEL_DYNAMIC_FTRACE is not set
-          # CONFIG_KERNEL_MPTCP is not set
-          # CONFIG_KERNEL_MPTCP_IPV6 is not set
+          CONFIG_KERNEL_MPTCP=y
+          CONFIG_KERNEL_MPTCP_IPV6=y
           CONFIG_KERNEL_IO_URING=y
           # CONFIG_KERNEL_WERROR is not set
           # CONFIG_PACKAGE_kmod-nft-fullcone is not set
@@ -240,11 +242,13 @@ jobs:
         if: success()
         run: |
           set -euo pipefail
-          echo "=== Verifying built .ko module vermagic against signed 6.18.51 kernel ==="
+          echo "=== Verifying built .ko module vermagic & 704-byte (0x2c0) struct module ABI ==="
           for ko in $(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name 'mt_wifi.ko' -o -name 'hwnat.ko' -o -name 'cfg80211.ko' -o -name 'cls_bpf.ko' -o -name 'act_bpf.ko' | sort -u); do
             vm=$(strings "$ko" | grep '^vermagic=' | head -n1)
-            echo "  $ko -> $vm"
+            msz=$(readelf -SW "$ko" | awk '$2 == ".gnu.linkonce.this_module" {print $6}')
+            echo "  $ko -> $vm | this_module=0x$msz"
             echo "$vm" | grep -q '^vermagic=6.18.51 SMP mod_unload aarch64' || { echo "ERROR: vermagic mismatch in $ko: $vm" >&2; exit 1; }
+            [ "$msz" = "0002c0" ] || { echo "ERROR: .gnu.linkonce.this_module size 0x$msz != 0x0002c0 (704 B) in $ko!" >&2; exit 1; }
           done
           cp -f /tmp/air6-btf-stage/vmlinux-*.btf.elf bin/targets/mediatek/mt6990/
           cd bin/targets/mediatek/mt6990/
