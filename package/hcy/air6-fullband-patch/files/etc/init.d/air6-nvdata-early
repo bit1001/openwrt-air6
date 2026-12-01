@@ -113,7 +113,20 @@ start() {
 	mkdir -p /mnt/vendor/nvdata/md_cmn
 
 	# 5. In-memory NVRAM patching (on overlayfs upperdir only; never touches NL05_003)
-	rm -f /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/NR11_001 /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/D2A0* 2>/dev/null || true
+	if awk '$2=="/mnt/vendor/nvdata"{print $3}' /proc/mounts | grep -qx "overlay"; then
+		rm -f /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/NR11_001 \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/D2A0* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/NA77_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/VG02_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/VG03_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/LD42_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/LD46_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/LD6G_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/LD6S_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/IM79_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/MF04_* \
+		      /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/MR9B_* 2>/dev/null || true
+	fi
 
 	if [ -f /usr/share/air6-fullband/NL06_001_patched ] && [ -d /mnt/vendor/nvdata/md/NVRAM/CALIBRAT ]; then
 		local src_md5 cur_md5
