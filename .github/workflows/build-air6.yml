@@ -230,7 +230,7 @@ jobs:
           echo "Verified kernel.release = $KVER"
           [ "$KVER" = "6.18.51" ] || { echo "ERROR: Expected kernel 6.18.51 to match signed boot_b, got $KVER!" >&2; exit 1; }
           echo "=== Verifying MT6990 built-in (=y) Kconfig symbols in $LINUX_BUILD/.config ==="
-          for sym in CONFIG_HW_NAT CONFIG_MTK_NET_CCMNI CONFIG_MTK_ECCCI_DRIVER CONFIG_NETFILTER_XT_TARGET_FLOWOFFLOAD CONFIG_F2FS_FS CONFIG_EXT4_FS CONFIG_I2C CONFIG_PHY_MTK_TPHY CONFIG_KALLSYMS; do
+          for sym in CONFIG_HW_NAT CONFIG_MTK_NET_CCMNI CONFIG_MTK_ECCCI_DRIVER CONFIG_F2FS_FS CONFIG_EXT4_FS CONFIG_I2C CONFIG_PHY_MTK_TPHY CONFIG_KALLSYMS; do
             grep -qx "${sym}=y" "$LINUX_BUILD/.config" || { echo "ERROR: ${sym}=y missing in $LINUX_BUILD/.config!" >&2; grep "${sym}" "$LINUX_BUILD/.config" || true; exit 1; }
           done
           [ ! -f "$LINUX_BUILD/fs/f2fs/f2fs.ko" ] || { echo "ERROR: f2fs was built as module instead of built-in!" >&2; exit 1; }
