@@ -6,24 +6,25 @@
 'require air6modem.control_v1 as control';
 'require air6modem.common_v2 as common';
 
-/* 5G 模组总览（参考 luci-app-5gmodem 的信息密度重排）
+/* 5G 模组总览（原生 QuecOpen RIL API 完整遥测版）
  *
- * 版式：状态条（运营商/注册/频段/RAT + 关键指标）
- *       → 网络模式 + 频段集合（原厂/全频段，胶囊分组）
- *       → 信号 / 拨号 / 小区 / SIM
+ * 版式：状态条（运营商/注册/5G SA·NSA/频段/频宽/PCI + IPv4/时长/温度/APN）
+ *       → 信号与速率（RSRP/RSRQ/SINR/RSSI/签约速率 + 实时上下行吞吐） + 连接与当前启用频段
+ *       → 拨号与网络（含双栈 IPv4/IPv6） / 小区与射频（含频宽/MIMO/Rank/SSB 波束/路损） / 模组与 SIM（含射频与全频段状态）
+ *       → 载波聚合（含 PCC/SCC 频宽、MIMO、MCS）
  *       → 工程诊断
  */
 
 const callStatus = rpc.declare({ object: 'luci.air6modem', method: 'get_status', expect: {} });
 let configuredApn = '';
 const callApn = rpc.declare({ object: 'luci.air6modem', method: 'get_apn', expect: {} });
-function displayApn(n) { return n.data?.nw_apn || configuredApn || '-'; }
+function displayApn(n) { return n?.data?.nw_apn || configuredApn || '-'; }
 const callCells = rpc.declare({ object: 'luci.air6modem', method: 'get_cells', expect: {} });
 const callDevices = rpc.declare({ object: 'luci-rpc', method: 'getNetworkDevices', expect: { '': {} } });
-const runAt = rpc.declare({ object: 'luci.air6modem', method: 'run_at', params: [ 'command' ] });
 const setRat = rpc.declare({ object: 'luci.air6modem', method: 'set_rat', params: [ 'mode' ] });
 const ifup = rpc.declare({ object: 'luci.air6modem', method: 'ifup' });
 const ifdown = rpc.declare({ object: 'luci.air6modem', method: 'ifdown' });
+const callBands = rpc.declare({ object: 'luci.air6modem', method: 'get_bands', expect: {} });
 
 const RING_R = 52;
 const RING_C = 2 * Math.PI * RING_R;
@@ -32,17 +33,8 @@ let LTE_FACTORY = [];
 let LTE_FULL = [];
 let NR_FACTORY = [];
 let NR_FULL = [];
-
-const RAT_MODES = [
-	[ 21, '自动' ],
-	[ 19, '4G + 5G' ],
-	[ 15, '仅 5G' ]
-];
-
 let lastSample = null;
 let trafficDevice = null;
-let bandState = null;
-const callBands = rpc.declare({ object: 'luci.air6modem', method: 'get_bands', expect: {} });
 let currentBand = '';
 
 function netValue(n, key) {
@@ -52,9 +44,11 @@ function netValue(n, key) {
 
 function shortRat(rat) {
 	let t = String(rat || '').toUpperCase();
+	if (t.indexOf('NSA') >= 0) return '5G NSA';
+	if (t.indexOf('SA') >= 0 && (t.indexOf('5G') >= 0 || t.indexOf('NR') >= 0)) return '5G SA';
 	if (t.indexOf('5G') >= 0 || t.indexOf('NR') >= 0) return '5G';
 	if (t.indexOf('LTE') >= 0 || t.indexOf('4G') >= 0) return '4G';
-	return t || _('未知');
+	return t && t !== 'UNKNOWN' && t !== 'NONE' ? t : _('未知');
 }
 
 function ratClass(rat) {
@@ -145,12 +139,13 @@ function setBadge(id, rat) {
 }
 
 function signalOf(data, key) {
-	let m = String(data.cesq || '').match(new RegExp(`${key}=(-?[0-9.]+)`));
+	if (key === 'RSSI' && data?.rssi) return String(data.rssi);
+	let m = String(data?.cesq || '').match(new RegExp(`${key}=(-?[0-9.]+)`));
 	return m ? m[1] : '';
 }
 
 function dnsList(network) {
-	return (network?.['dns-server'] || []).slice(0, 2).join(' / ');
+	return (network?.['dns-server'] || []).slice(0, 3).join(' / ');
 }
 
 function gateway(network) {
@@ -158,7 +153,62 @@ function gateway(network) {
 	return route?.nexthop || '';
 }
 
-/* API 频段胶囊：区分当前允许与模组支持集合。 */
+function formatBandBw(data) {
+	let b = data?.band || '';
+	let dl = data?.dl_bw_mhz, ul = data?.ul_bw_mhz;
+	if (!b && !dl) return '-';
+	if (dl && ul && dl !== ul) return `${b} · DL ${dl} / UL ${ul} MHz`;
+	if (dl) return `${b} · ${dl} MHz`;
+	return b;
+}
+
+function formatMimoBeam(data) {
+	let parts = [];
+	if (data?.dl_mimo || data?.ul_mimo)
+		parts.push(`DL ${data.dl_mimo || '?'}×${data.dl_mimo || '?'} / UL ${data.ul_mimo || '?'}×${data.ul_mimo || '?'}`);
+	if (data?.rank)
+		parts.push(`Rank ${data.rank}`);
+	if (data?.beam_id != null && data?.beam_id !== '')
+		parts.push(`Beam #${data.beam_id}`);
+	return parts.join(' · ');
+}
+
+function formatSsbPath(data) {
+	let parts = [];
+	if (data?.ssb_rsrp != null && data?.ssb_rsrp !== '')
+		parts.push(`SSB ${data.ssb_rsrp} dBm` + (data?.ssb_snr != null ? ` (${data.ssb_snr} dB)` : ''));
+	if (data?.path_loss != null && data?.path_loss !== '')
+		parts.push(`${_('路损')} ${data.path_loss} dB`);
+	return parts.join(' · ');
+}
+
+function regText(val) {
+	const map = {
+		'registered': _('已注册（本地）'),
+		'registered (home)': _('已注册（本地）'),
+		'roaming': _('已注册（漫游）'),
+		'registered (roaming)': _('已注册（漫游）'),
+		'searching': _('正在搜网…'),
+		'denied': _('注册被拒'),
+		'registration denied': _('注册被拒'),
+		'not registered': _('未注册')
+	};
+	return map[String(val || '')] || regText(val);
+}
+
+function radioStateText(val) {
+	let s = String(val || '').toUpperCase();
+	if (s.indexOf('STATE_ON') >= 0 || s === 'ONLINE') return _('射频已开启');
+	if (s.indexOf('STATE_OFF') >= 0 || s === 'OFFLINE') return _('射频已关闭');
+	return radioStateText(val);
+}
+
+function formatFullband(fb) {
+	if (!fb || !fb.active) return _('未激活');
+	let extra = [ fb.ca ? `CA-${fb.ca}` : '', fb.profile || '', fb.plmn || '' ].filter(Boolean).join(' · ');
+	return extra ? `${_('已激活')} (${extra})` : _('已激活');
+}
+
 function pill(kind, band, on, extended) {
 	return E('span', {
 		'class': 'a6-pill' + (on ? ' a6-pill-on' : '') + (extended ? ' a6-pill-ext' : ''),
@@ -169,15 +219,15 @@ function pill(kind, band, on, extended) {
 
 function bandGroup(kind, full, factory) {
 	let cur = currentBand;
+	let curKind = String(cur).startsWith('n') || String(cur).startsWith('N') ? 'NR' : (String(cur).startsWith('B') ? 'LTE' : '');
 	return E('div', { 'class': 'a6-pill-group' }, [
 		E('span', { 'class': 'a6-pill-label' }, kind),
 		E('div', { 'class': 'a6-pills' }, full.map(b => {
 			let ext = factory.indexOf(b) < 0;
 			let on = factory.includes(b);
-			let isCur = String(cur).toUpperCase().replace(/^B|^N/, '') == String(b);
+			let isCur = curKind === kind && String(cur).toUpperCase().replace(/^B|^N/, '') == String(b);
 			let node = pill(kind, b, on, ext);
 			if (isCur) node.classList.add('a6-pill-cur');
-
 			return node;
 		}))
 	]);
@@ -187,50 +237,54 @@ function renderBands() {
 	let box = document.getElementById('a6-bands');
 	if (!box) return;
 	while (box.firstChild) box.removeChild(box.firstChild);
+	if (!LTE_FULL.length && !NR_FULL.length) return;
 	box.appendChild(bandGroup('LTE', LTE_FULL, LTE_FACTORY));
 	box.appendChild(bandGroup('NR', NR_FULL, NR_FACTORY));
 
 	let note = document.getElementById('a6-band-note');
-	if (note) {
-		note.textContent = _('蓝色为当前允许频段，虚线为模组上报支持但未启用的频段。');
-	}
+	if (note)
+		note.textContent = _('蓝色为当前启用频段，绿框为当前驻留频段，虚线为支持但未勾选的频段。');
 }
 
 function renderCarriers(data) {
-    let box = document.getElementById('a6-carriers');
-    if (!box) return;
-    box.replaceChildren();
-    let errors = Object.entries(data?.api_errors || {}).filter(entry => entry[1] !== 0);
-    let stale = data?.stale || data?.initializing;
-    if (stale || errors.length)
-        box.appendChild(E('p', { 'class': 'a6-note' }, stale
-            ? _('数据已过期，等待模组更新')
-            : _('部分查询失败：') + errors.map(entry => entry.join('=')).join(', ')));
-    let carriers = data?.carriers || [];
-    if (!carriers.length) {
-        box.appendChild(E('p', { 'class': 'a6-note' }, _('暂无可用载波数据')));
-        return;
-    }
-    let value = v => v == null ? '—' : String(v);
-    let table = E('table', { 'class': 'table' }, [
-        E('tr', { 'class': 'tr table-titles' },
-            [_('载波'), _('频段'), 'PCI', 'ARFCN', _('下行 MHz'), _('上行 MHz'), _('状态')]
-                .map(label => E('th', { 'class': 'th' }, label)))
-    ]);
-    carriers.forEach(carrier => {
-        let secondary = carrier.role === 'SCC';
-        let state = secondary ? (carrier.active === true ? _('已激活')
-            : carrier.active === false ? _('已配置，未激活') : _('激活状态未知')) : _('主载波');
-        table.appendChild(E('tr', { 'class': 'tr' }, [
-            value(carrier.rat) + ' ' + value(carrier.role),
-            (carrier.rat === 'NR' ? 'n' : 'B') + value(carrier.band),
-            value(carrier.pci), value(carrier.arfcn), value(carrier.dl_bandwidth_mhz),
-            value(carrier.ul_bandwidth_mhz), state
-        ].map(text => E('td', { 'class': 'td' }, text))));
-    });
-    box.appendChild(E('div', { 'style': 'overflow-x:auto' }, table));
-    box.appendChild(E('p', { 'class': 'a6-note' },
-        _('副载波已配置不等于正在聚合传输；负载下需结合激活状态和独立流量判断。')));
+	let box = document.getElementById('a6-carriers');
+	if (!box) return;
+	box.replaceChildren();
+	let errors = Object.entries(data?.api_errors || {}).filter(entry => entry[1] !== 0);
+	let stale = data?.stale || data?.initializing;
+	if (stale || errors.length)
+		box.appendChild(E('p', { 'class': 'a6-note' }, stale
+			? _('数据已过期，等待模组更新')
+			: _('部分查询失败：') + errors.map(entry => entry.join('=')).join(', ')));
+	let carriers = data?.carriers || [];
+	if (!carriers.length) {
+		box.appendChild(E('p', { 'class': 'a6-note' }, _('暂无可用载波数据')));
+		return;
+	}
+	let value = v => v == null ? '—' : String(v);
+	let table = E('table', { 'class': 'table' }, [
+		E('tr', { 'class': 'tr table-titles' },
+			[_('载波'), _('频段'), 'PCI', 'ARFCN', _('下行 MHz'), _('上行 MHz'), 'MIMO', 'MCS (DL/UL)', _('状态')]
+				.map(label => E('th', { 'class': 'th' }, label)))
+	]);
+	carriers.forEach(carrier => {
+		let secondary = carrier.role === 'SCC';
+		let state = secondary ? (carrier.active === true ? _('已激活')
+			: carrier.active === false ? _('已配置，未激活') : _('激活状态未知')) : _('主载波');
+		let mimo = (carrier.dl_mimo || carrier.ul_mimo)
+			? `${carrier.dl_mimo || '?'}×${carrier.ul_mimo || '?'}` : '—';
+		let mcs = (carrier.dl_mcs != null || carrier.ul_mcs != null)
+			? `${value(carrier.dl_mcs)} / ${value(carrier.ul_mcs)}` : '—';
+		table.appendChild(E('tr', { 'class': 'tr' }, [
+			value(carrier.rat) + ' ' + value(carrier.role),
+			(carrier.rat === 'NR' ? 'n' : 'B') + value(carrier.band),
+			value(carrier.pci), value(carrier.arfcn), value(carrier.dl_bandwidth_mhz),
+			value(carrier.ul_bandwidth_mhz), mimo, mcs, state
+		].map(text => E('td', { 'class': 'td' }, text))));
+	});
+	box.appendChild(E('div', { 'style': 'overflow-x:auto' }, table));
+	box.appendChild(E('p', { 'class': 'a6-note' },
+		_('副载波已配置不等于正在聚合传输；负载下需结合激活状态和独立流量判断。')));
 }
 
 function sessionRate(kbps) {
@@ -251,16 +305,23 @@ function applyStatus(data) {
 	renderCarriers(data);
 	if (!data || !data.available) return;
 
-	let m = String(data.signal || '').match(/RSRP=(-?[0-9.]+)/);
-	let rsrp = m ? m[1] : signalOf(data, 'RSRP');
+	let m = String(data.signal || '').match(/(-?[0-9.]+)/);
+	let rsrp = signalOf(data, 'RSRP') || (m ? m[1] : '');
 	updateRing(rsrp);
 
 	currentBand = data.band || '';
-	setText('a6-op', common.operatorName(data.operator) || data.operator || _('未注册'));
-	setText('a6-op-code', common.operatorName(data.operator) ? data.operator : '');
+	let regLabel = regText(data.registration);
+	if (data.plmn) regLabel += ` · PLMN ${data.plmn}`;
+
+	setText('a6-op', common.operatorName(data.operator) || data.operator || common.operatorName(data.plmn) || _('未注册'));
 	setBadge('a6-rat', data.rat);
-	setText('a6-reg', common.registrationText(data.registration));
+	setText('a6-reg', regLabel);
 	setText('a6-band-badge', data.band || '--');
+	let bwBadge = document.getElementById('a6-bw-badge');
+	if (bwBadge) {
+		bwBadge.textContent = data.dl_bw_mhz ? `${data.dl_bw_mhz} MHz` : '';
+		bwBadge.style.display = data.dl_bw_mhz ? '' : 'none';
+	}
 	setText('a6-pci-badge', data.pci ? 'PCI ' + data.pci : '');
 	setText('a6-live-note', data.initializing ? _('等待模组就绪…')
 		: _('实时刷新 · %s 秒前').format(data.cache_age ?? '-'));
@@ -268,13 +329,15 @@ function applyStatus(data) {
 	setText('a6-t-rsrp', signalOf(data, 'RSRP'));
 	setText('a6-t-rsrq', signalOf(data, 'RSRQ'));
 	setText('a6-t-sinr', signalOf(data, 'SINR'));
+	setText('a6-t-rssi', signalOf(data, 'RSSI'));
 	setText('a6-ambr-down', sessionRate(data.session_ambr?.downlink_kbps));
 	setText('a6-ambr-up', sessionRate(data.session_ambr?.uplink_kbps));
 
 	for (let [ id, cls ] of [
 		[ 'a6-t-rsrp', common.valueQuality(rsrp, -85, -100) ],
 		[ 'a6-t-rsrq', common.valueQuality(signalOf(data, 'RSRQ'), -10, -15) ],
-		[ 'a6-t-sinr', common.valueQuality(signalOf(data, 'SINR'), 15, 0) ]
+		[ 'a6-t-sinr', common.valueQuality(signalOf(data, 'SINR'), 15, 0) ],
+		[ 'a6-t-rssi', common.valueQuality(signalOf(data, 'RSSI'), -75, -90) ]
 	]) {
 		let el = document.getElementById(id);
 		if (el) el.className = cls;
@@ -284,6 +347,7 @@ function applyStatus(data) {
 	setText('a6-conn', n.up ? _('已连接') : _('未连接'));
 	setText('a6-apn', displayApn(n));
 	setText('a6-ipv4', netValue(n, 'ipv4-address'));
+	setText('a6-ipv6', netValue(n, 'ipv6-address'));
 	setText('a6-gw', gateway(n));
 	setText('a6-dns', dnsList(n));
 	setText('a6-uptime', n.up ? common.formatUptime(n.uptime) : '');
@@ -298,16 +362,25 @@ function applyStatus(data) {
 		if (el) el.title = n.data?.nw_apn ? _('连接上报的 APN') : _('已配置的 APN；连接未上报实际 APN');
 	}
 
-	setText('a6-band2', data.band);
+	let arfcnLabel = document.getElementById('a6-arfcn-label');
+	if (arfcnLabel)
+		arfcnLabel.textContent = String(data.rat || '').indexOf('NR') >= 0 ? 'NR-ARFCN' : 'EARFCN';
+
+	setText('a6-rat-full', data.rat && data.rat !== 'UNKNOWN' ? data.rat : '-');
+	setText('a6-band2', formatBandBw(data));
 	setText('a6-pci', data.pci);
 	setText('a6-arfcn', data.arfcn);
-	setText('a6-tac', data.tac);
+	setText('a6-tac', data.tac && data.plmn ? `${data.tac} / ${data.plmn}` : data.tac);
 	setText('a6-cellid', data.cellid);
+	setText('a6-mimo-beam', formatMimoBeam(data));
+	setText('a6-ssb-path', formatSsbPath(data));
 
 	setText('a6-imei', data.imei);
 	setText('a6-imsi', data.imsi);
 	setText('a6-iccid', data.iccid);
 	setText('a6-sim-state', simLabel(data.sim));
+	setText('a6-radio-state', radioStateText(data.radio));
+	setText('a6-fullband-state', formatFullband(data.fullband));
 	setText('a6-temp', data.temperature ? `${data.temperature} °C` : '-');
 
 	renderBands();
@@ -334,39 +407,31 @@ return view.extend({
 .a6-session-rate>div+div{margin-top:.15rem}
 .a6-session-rate span{opacity:.7}
 .a6-session-rate b{font-variant-numeric:tabular-nums;white-space:nowrap}
-.a6-strip{display:grid;grid-template-columns:minmax(0,1.2fr) repeat(4,minmax(0,.7fr));gap:1rem;align-items:center;
+.a6-strip{display:grid;grid-template-columns:minmax(0,1.25fr) repeat(4,minmax(0,.68fr));gap:1rem;align-items:center;
   padding:1rem 1.25rem;border-radius:1rem;border:1px solid color-mix(in srgb,currentColor 12%,transparent);
   background:color-mix(in srgb,currentColor 4%,transparent)}
-@media(max-width:900px){.a6-session-rate>div{display:flex;justify-content:space-between;gap:.35rem;font-size:.78rem;line-height:1.35}
-.a6-session-rate>div+div{margin-top:.15rem}
-.a6-session-rate span{opacity:.7}
-.a6-session-rate b{font-variant-numeric:tabular-nums;white-space:nowrap}
-.a6-strip{grid-template-columns:1fr 1fr}}
+@media(max-width:900px){.a6-strip{grid-template-columns:1fr 1fr}}
 .a6-strip-main{display:flex;align-items:center;gap:.9rem}
 .a6-strip-op b{font-size:1.05rem}
 .a6-strip-op small{display:block;opacity:.6;font-size:.78rem;margin-top:.15rem}
 .a6-strip-kv small{display:block;opacity:.6;font-size:.74rem;margin-bottom:.15rem}
 .a6-strip-kv b{font-size:.95rem;font-variant-numeric:tabular-nums;word-break:break-all}
-.a6-bandline{display:flex;align-items:center;gap:.5rem;margin-top:.35rem;flex-wrap:wrap}
+.a6-bandline{display:flex;align-items:center;gap:.45rem;margin-top:.35rem;flex-wrap:wrap}
 .a6-band-badge{display:inline-flex;align-items:center;padding:.15rem .55rem;border-radius:999px;font-weight:700;font-size:.82rem;
   background:color-mix(in srgb,#2f7cf6 20%,transparent);color:#2f7cf6}
-.a6-mode-row{display:flex;gap:.5rem;flex-wrap:wrap;margin:.2rem 0 .8rem}
-.a6-mode{flex:0 0 auto}
-.a6-pill-group{display:grid;grid-template-columns:3.2rem minmax(0,1fr);gap:.6rem;align-items:start;margin:.55rem 0}
-.a6-pill-label{font-size:.8rem;opacity:.65;padding-top:.25rem}
-.a6-pills{display:flex;flex-wrap:wrap;gap:.4rem}
-.a6-pill{display:inline-flex;align-items:center;justify-content:center;min-width:3rem;padding:.28rem .55rem;border-radius:.55rem;
-  font-size:.8rem;font-weight:600;border:1px solid color-mix(in srgb,currentColor 16%,transparent);
+.a6-bw-badge{display:inline-flex;align-items:center;padding:.15rem .55rem;border-radius:999px;font-weight:600;font-size:.78rem;
+  background:color-mix(in srgb,#41d1a7 18%,transparent);color:#10b981}
+.a6-mode-row{display:flex;gap:.5rem;flex-wrap:wrap;margin:.2rem 0 .6rem}
+.a6-pill-group{display:grid;grid-template-columns:2.8rem minmax(0,1fr);gap:.5rem;align-items:start;margin:.45rem 0}
+.a6-pill-label{font-size:.78rem;opacity:.65;padding-top:.22rem}
+.a6-pills{display:flex;flex-wrap:wrap;gap:.35rem}
+.a6-pill{display:inline-flex;align-items:center;justify-content:center;min-width:2.7rem;padding:.22rem .5rem;border-radius:.5rem;
+  font-size:.76rem;font-weight:600;border:1px solid color-mix(in srgb,currentColor 16%,transparent);
   color:color-mix(in srgb,currentColor 45%,transparent);cursor:default}
 .a6-pill-on{background:linear-gradient(135deg,#2f7cf6,#3b82f6);border-color:transparent;color:#fff}
-.a6-pill-cur{box-shadow:0 0 0 2px color-mix(in srgb,#41d1a7 70%,transparent)}
+.a6-pill-cur{box-shadow:0 0 0 2px #41d1a7}
 .a6-pill-ext{border-style:dashed}
-.a6-pill-ext:not(.a6-pill-on){cursor:pointer}
-.a6-band-state{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;margin-bottom:.4rem}
-.a6-band-state b{font-weight:700}
 `),
-
-			/* 状态条 */
 
 			/* 应用内导航：让五个页面看起来是同一个应用 */
 			E('style', {}, '.a6-tabs{display:flex;gap:.3rem;flex-wrap:wrap;margin:.1rem 0 1rem;padding:.3rem;border-radius:.85rem;' +
@@ -396,10 +461,12 @@ return view.extend({
 					ring(rsrp),
 					E('div', { 'class': 'a6-strip-op' }, [
 						E('b', { id: 'a6-op' }, common.operatorName(data.operator) || data.operator || _('未注册')),
-						E('small', { id: 'a6-reg' }, common.registrationText(data.registration)),
+						E('small', { id: 'a6-reg' }, regText(data.registration)),
 						E('div', { 'class': 'a6-bandline' }, [
 							E('span', { 'class': ratClass(data.rat), id: 'a6-rat' }, shortRat(data.rat)),
 							E('span', { 'class': 'a6-band-badge', id: 'a6-band-badge' }, data.band || '--'),
+							E('span', { 'class': 'a6-bw-badge', id: 'a6-bw-badge', 'style': data.dl_bw_mhz ? '' : 'display:none' },
+								data.dl_bw_mhz ? `${data.dl_bw_mhz} MHz` : ''),
 							E('span', { 'class': 'a6-hero-code', id: 'a6-pci-badge' }, data.pci ? 'PCI ' + data.pci : '')
 						])
 					])
@@ -410,13 +477,14 @@ return view.extend({
 				E('div', { 'class': 'a6-strip-kv' }, [ E('small', {}, 'APN'), E('b', { id: 'a6-strip-apn' }, '-') ])
 			]),
 
-			/* 信号 + 速率 */
+			/* 信号 + 速率 / 连接 + 启用频段 */
 			E('div', { 'class': 'a6-grid-wide', 'style': 'margin-top:1rem' }, [
 				common.card(_('信号与速率'), E('div', {}, [
 					E('div', { 'class': 'a6-tiles' }, [
 						common.tile('RSRP', signalOf(data, 'RSRP'), 'dBm', 'a6-t-rsrp'),
 						common.tile('RSRQ', signalOf(data, 'RSRQ'), 'dB', 'a6-t-rsrq'),
 						common.tile('SINR', signalOf(data, 'SINR'), 'dB', 'a6-t-sinr'),
+						common.tile('RSSI', signalOf(data, 'RSSI'), 'dBm', 'a6-t-rssi'),
 						sessionRateTile(data.session_ambr)
 					]),
 					E('div', { 'class': 'a6-bars', 'style': 'margin-top:.8rem' }, [
@@ -424,11 +492,13 @@ return view.extend({
 						bar('a6-up', _('上行'), 'a6-up')
 					])
 				])),
-				common.card(_('连接操作'), E('div', {}, [
+				common.card(_('连接与频段'), E('div', {}, [
 					E('div', { 'class': 'a6-mode-row' }, [
 						E('button', { 'class': 'a6-btn a6-btn-primary', click: ui.createHandlerFn(this, 'handleReconnect') }, '↻ ' + _('重新拨号')),
 						E('button', { 'class': 'a6-btn', click: ui.createHandlerFn(this, 'handleRefresh') }, '⟳ ' + _('刷新状态'))
 					]),
+					E('div', { id: 'a6-bands', 'style': 'margin-top:.55rem' }),
+					E('p', { 'class': 'a6-note', id: 'a6-band-note' }, ''),
 					E('p', { 'class': 'a6-note', id: 'a6-live-note' }, _('实时刷新'))
 				]))
 			]),
@@ -439,18 +509,23 @@ return view.extend({
 					[ _('连接状态'), E('span', { id: 'a6-conn' }, n.up ? _('已连接') : _('未连接')) ],
 					[ 'APN', E('span', { id: 'a6-apn' }, displayApn(n)) ],
 					[ 'IPv4', E('span', { id: 'a6-ipv4' }, netValue(n, 'ipv4-address')) ],
+					[ 'IPv6', E('span', { id: 'a6-ipv6' }, netValue(n, 'ipv6-address')) ],
 					[ _('网关'), E('span', { id: 'a6-gw' }, gateway(n)) ],
 					[ 'DNS', E('span', { id: 'a6-dns' }, dnsList(n)) ],
 					[ _('在线时长'), E('span', { id: 'a6-uptime' }, n.up ? common.formatUptime(n.uptime) : '-') ],
 					[ _('数据接口'), E('span', { id: 'a6-iface' }, n.l3_device) ]
 				])),
 
-				common.card(_('小区信息'), common.kv([
-					[ _('频段'), E('span', { id: 'a6-band2' }, data.band) ],
+				common.card(_('小区与射频'), common.kv([
+					[ _('网络制式'), E('span', { id: 'a6-rat-full' }, data.rat) ],
+					[ _('频段 / 频宽'), E('span', { id: 'a6-band2' }, formatBandBw(data)) ],
 					[ 'PCI', E('span', { id: 'a6-pci' }, data.pci) ],
-					[ 'EARFCN', E('span', { id: 'a6-arfcn' }, data.arfcn) ],
-					[ 'TAC', E('span', { id: 'a6-tac' }, data.tac) ],
-					[ _('小区 ID'), E('span', { id: 'a6-cellid' }, data.cellid) ]
+					[ E('span', { id: 'a6-arfcn-label' }, String(data.rat || '').indexOf('NR') >= 0 ? 'NR-ARFCN' : 'EARFCN'),
+					  E('span', { id: 'a6-arfcn' }, data.arfcn) ],
+					[ 'TAC / PLMN', E('span', { id: 'a6-tac' }, data.tac && data.plmn ? `${data.tac} / ${data.plmn}` : data.tac) ],
+					[ _('小区 ID'), E('span', { id: 'a6-cellid' }, data.cellid) ],
+					[ _('MIMO / 波束'), E('span', { id: 'a6-mimo-beam' }, formatMimoBeam(data)) ],
+					[ _('SSB / 路损'), E('span', { id: 'a6-ssb-path' }, formatSsbPath(data)) ]
 				])),
 
 				common.card(_('模组与 SIM'), common.kv([
@@ -458,6 +533,8 @@ return view.extend({
 					[ 'IMSI', E('span', { id: 'a6-imsi' }, data.imsi) ],
 					[ 'ICCID', E('span', { id: 'a6-iccid' }, data.iccid) ],
 					[ _('SIM 状态'), E('span', { id: 'a6-sim-state' }, simLabel(data.sim)) ],
+					[ _('射频状态'), E('span', { id: 'a6-radio-state' }, radioStateText(data.radio)) ],
+					[ _('全频段补丁'), E('span', { id: 'a6-fullband-state' }, formatFullband(data.fullband)) ],
 					[ _('模组温度'), E('span', { id: 'a6-temp' }, data.temperature ? `${data.temperature} °C` : '-') ]
 				]))
 			]),
@@ -475,12 +552,15 @@ return view.extend({
 		poll.add(() => document.hidden ? null : callStatus().then(applyStatus), 10);
 		poll.add(() => callDevices().then(updateTraffic), 3);
 		poll.add(() => document.hidden ? null : callCells().then(c => {
-            renderCarriers(c);
+			renderCarriers(c);
 			let raw = page.querySelector('.a6-cell-raw');
 			if (raw) raw.textContent = JSON.stringify(c || {}, null, 2);
-		}), 60);
+		}), 30);
 
-		requestAnimationFrame(() => applyStatus(data));
+		requestAnimationFrame(() => {
+			applyStatus(data);
+			this.refreshBands();
+		});
 
 		return page;
 	},
@@ -505,7 +585,7 @@ return view.extend({
 	handleRefresh() {
 		return Promise.all([ callStatus(), callCells() ]).then(r => {
 			applyStatus(r[0]);
-            renderCarriers(r[1]);
+			renderCarriers(r[1]);
 			let raw = document.querySelector('.a6-cell-raw');
 			if (raw) raw.textContent = JSON.stringify(r[1] || {}, null, 2);
 			this.refreshBands();
@@ -515,25 +595,20 @@ return view.extend({
 
 	handleRefreshBands() { return this.refreshBands(); },
 
-    refreshBands() {
-        let node = document.getElementById('a6-band-set');
-        return callBands().then(data => {
-            if (data.current?.error !== 0 || data.supported?.error !== 0)
-                throw new Error(data.error || _('频段查询不完整'));
-            bandState = data;
-            LTE_FACTORY = data.current.LTE || []; NR_FACTORY = data.current.NR || [];
-            LTE_FULL = data.supported.LTE || []; NR_FULL = data.supported.NR || [];
-            if (node) node.textContent = _('原生 API 频段集合');
-            renderBands();
-        }).catch(e => {
-            if (node) node.textContent = _('查询失败：') + e.message;
-        });
-    },
+	refreshBands() {
+		let node = document.getElementById('a6-band-note');
+		return callBands().then(data => {
+			if (data.current?.error !== 0 || data.supported?.error !== 0)
+				throw new Error(data.error || _('频段查询不完整'));
+			LTE_FACTORY = data.current.LTE || []; NR_FACTORY = data.current.NR || [];
+			LTE_FULL = data.supported.LTE || []; NR_FULL = data.supported.NR || [];
+			renderBands();
+		}).catch(e => {
+			if (node) node.textContent = _('频段查询失败：') + e.message;
+		});
+	},
 
 	handleSaveApply: null,
 	handleSave: null,
 	handleReset: null
 });
-
-
-

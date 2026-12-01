@@ -196,19 +196,22 @@ return baseclass.extend({
 	/* 采集器里的英文状态串 -> 中文 */
 	registrationText(value) {
 		const map = {
+			'registered': _('已注册（本地）'),
 			'registered (home)': _('已注册（本地）'),
+			'roaming': _('已注册（漫游）'),
 			'registered (roaming)': _('已注册（漫游）'),
 			'searching': _('正在搜网…'),
+			'denied': _('注册被拒'),
 			'registration denied': _('注册被拒'),
 			'not registered': _('未注册')
 		};
 		return map[String(value || '')] || (value || '-');
 	},
 	radioText(value) {
-		let s = String(value || '');
-		if (s.indexOf('STATE_ON') >= 0) return _('射频已开启');
-		if (s.indexOf('STATE_OFF') >= 0) return _('射频已关闭');
-		return s || '-';
+		let s = String(value || '').toUpperCase();
+		if (s.indexOf('STATE_ON') >= 0 || s === 'ONLINE') return _('射频已开启');
+		if (s.indexOf('STATE_OFF') >= 0 || s === 'OFFLINE') return _('射频已关闭');
+		return value || '-';
 	},
 	simText(value) {
 		let s = String(value || '');

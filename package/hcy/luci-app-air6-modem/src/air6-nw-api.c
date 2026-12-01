@@ -93,13 +93,60 @@ static void temperature(void) {
  globfree(&paths);
  if(maximum>=0){char v[32];snprintf(v,sizeof(v),"%.1f",maximum/1000.0);S("TEMP",v);S("temperature_source","kernel-modem-thermal-max");}
 }
+static int bit_set(const uint32_t *words,int nwords,unsigned band) {
+ if(!band)return 0;
+ unsigned idx=(band-1)/32,bit=(band-1)%32;
+ return idx<(unsigned)nwords && (words[idx]&(1U<<bit))!=0;
+}
+static int emit_bands_mode(void) {
+ static const unsigned hw_lte[]={1,3,8,28,41,42};
+ static const unsigned hw_nr[]={1,3,8,28,41,77,78,79};
+ ql_nw_get_band_mode_info_t cur={.get_band_option=0};
+ if(ql_nw_init(NW_IPC_MODE_UBUS))return 2;
+ int cr=ql_nw_get_band_mode(&cur);
+ blob_buf_init(&out,0);
+ void *tc=blobmsg_open_table(&out,"current");
+ N("error",cr?1:0);
+ void *al=blobmsg_open_array(&out,"LTE");
+ if(!cr){for(unsigned b=1;b<=256;b++)if(bit_set(cur.lte_band_class,8,b))N(NULL,b);}
+ blobmsg_close_array(&out,al);
+ void *an=blobmsg_open_array(&out,"NR");
+ if(!cr){for(unsigned b=1;b<=1024;b++)if(bit_set(cur.nr_band_class,32,b))N(NULL,b);}
+ blobmsg_close_array(&out,an);
+ blobmsg_close_table(&out,tc);
+
+ void *ts=blobmsg_open_table(&out,"supported");
+ N("error",0);
+ al=blobmsg_open_array(&out,"LTE");
+ for(unsigned b=1;b<=256;b++){
+  int ok=!cr&&bit_set(cur.lte_band_class,8,b);
+  for(size_t i=0;!ok&&i<sizeof(hw_lte)/sizeof(hw_lte[0]);i++)if(hw_lte[i]==b)ok=1;
+  if(ok)N(NULL,b);
+ }
+ blobmsg_close_array(&out,al);
+ an=blobmsg_open_array(&out,"NR");
+ for(unsigned b=1;b<=1024;b++){
+  int ok=!cr&&bit_set(cur.nr_band_class,32,b);
+  for(size_t i=0;!ok&&i<sizeof(hw_nr)/sizeof(hw_nr[0]);i++)if(hw_nr[i]==b)ok=1;
+  if(ok)N(NULL,b);
+ }
+ blobmsg_close_array(&out,an);
+ blobmsg_close_table(&out,ts);
+
+ char *json=blobmsg_format_json(out.head,true);
+ ql_nw_release();
+ if(!json){blob_buf_free(&out);return 4;}
+ puts(json);free(json);blob_buf_free(&out);
+ return cr?3:0;
+}
 struct imsi_resp {char imsi[16];uint8_t mnc_len;char plmn[7];};
 struct serial_resp {uint8_t imei_valid;char imei[33];uint8_t meid_valid;char meid[33];};
 extern int ql_sim_init(int),ql_sim_release(void),ql_sim_get_imsi(int,struct imsi_resp*),ql_sim_get_iccid(int,char*,int);
 extern int ql_dm_init(int),ql_dm_release(void),ql_dm_get_device_serial_numbers(int,struct serial_resp*),ql_dm_get_modem_state(char*,int);
 _Static_assert(sizeof(ql_nw_nr_info_t)==48,"NR cell ABI");
 _Static_assert(sizeof(struct imsi_resp)==24,"SIM ABI");
-int main(void) {
+int main(int argc,char **argv) {
+ if(argc>=2&&!strcmp(argv[1],"--bands"))return emit_bands_mode();
  ql_nw_cell_info_t c={0};ql_nw_reg_status_info_t r={0};ql_nw_get_band_info_t b={0};ql_nw_mobile_operator_name_info_t o={0};
  ql_nw_get_ca_info_resp_t ca={0};ql_nw_get_meas_info_resp_t m={0};ql_nw_get_endc_status_req_t e={0};
  if(ql_nw_init(NW_IPC_MODE_UBUS))return 2;
@@ -128,8 +175,8 @@ int main(void) {
  }
  blobmsg_close_array(&out,arr);
  if(!cr&&registered){
-  for(unsigned i=0;c.nr_info_valid&&i<c.nr_info_len&&i<20;i++)if(c.nr_info[i].cid==r.cid&&r.radio_tech==18){ql_nw_nr_info_t *n=&c.nr_info[i];textnum("PCI",n->pci);textnum("ARFCN",n->nr_arfcn);textnum("RSRP",n->rsrp);textnum("RSRQ",n->rsrq);textnum("SINR",n->sinr);textnum("SIGNAL",n->rsrp);}
-  for(unsigned i=0;c.lte_info_valid&&i<c.lte_info_len&&i<20;i++)if(c.lte_info[i].cid==r.cid&&r.radio_tech!=18){ql_nw_lte_info_t *l=&c.lte_info[i];textnum("PCI",l->pci);textnum("ARFCN",l->earfcn);textnum("RSRP",l->rsrp);textnum("RSRQ",l->rsrq);textnum("SINR",l->sinr/10);textnum("SIGNAL",l->rsrp);}
+  for(unsigned i=0;c.nr_info_valid&&i<c.nr_info_len&&i<20;i++)if(c.nr_info[i].cid==r.cid&&r.radio_tech==18){ql_nw_nr_info_t *n=&c.nr_info[i];textnum("PCI",n->pci);textnum("ARFCN",n->nr_arfcn);textnum("RSRP",n->rsrp);textnum("RSRQ",n->rsrq);textnum("SINR",n->sinr);if(n->rssi>=-160&&n->rssi<=-1)textnum("RSSI",n->rssi);textnum("SIGNAL",n->rsrp);}
+  for(unsigned i=0;c.lte_info_valid&&i<c.lte_info_len&&i<20;i++)if(c.lte_info[i].cid==r.cid&&r.radio_tech!=18){ql_nw_lte_info_t *l=&c.lte_info[i];textnum("PCI",l->pci);textnum("ARFCN",l->earfcn);textnum("RSRP",l->rsrp);textnum("RSRQ",l->rsrq);textnum("SINR",l->sinr/10);if(l->rssi>=-160&&l->rssi<=-1)textnum("RSSI",l->rssi);textnum("SIGNAL",l->rsrp);}
  }
  arr=blobmsg_open_array(&out,"carriers");
  if(!car){if(ca.lte_pcc_num)carrier(0,1,&ca.lte_pcc_ca_info,NULL);for(unsigned i=0;i<ca.lte_scc_num&&i<8;i++)carrier(0,0,NULL,&ca.lte_scc_ca_info[i]);if(ca.nr_pcc_num)carrier(1,1,&ca.nr_pcc_ca_info,NULL);for(unsigned i=0;i<ca.nr_scc_num&&i<8;i++)carrier(1,0,NULL,&ca.nr_scc_ca_info[i]);}

@@ -19,8 +19,8 @@ flock -n 9 || exit 0
 trap 'rm -f "$NEW" "$AMBR_NEW"; exit 0' INT TERM
 interval="$(uci -q get air6_modem_status.main.poll_seconds)"
 case "$interval" in
-	[3-5][0-9]|60) ;;
-	*) interval=30 ;;
+	[5-9]|[1-5][0-9]|60) ;;
+	*) interval=10 ;;
 esac
 
 publish_state() {
@@ -90,23 +90,19 @@ while :; do
 	# Use uptime so NTP adjustments cannot trigger extra modem queries.
 	read -r uptime _ </proc/uptime
 	now="${uptime%%.*}"
-	if [ -e "$REQUEST" ] && [ "$now" -ge "$next_detail" ]; then
+	if { [ -e "$REQUEST" ] && [ "$now" -ge "$next_detail" ]; } || [ ! -s "$SNAP" ] || [ "$now" -ge "$next_basic" ]; then
 		rm -f "$REQUEST"
-		next_detail=$((now + interval))
-		next_basic=$((now + IDLE_INTERVAL))
 		if timeout 20 /usr/bin/air6-nw-api >"$NEW" 2>/tmp/air6-modem-api-error; then
+			next_detail=$((now + interval))
+			next_basic=$((now + IDLE_INTERVAL))
 			mv -f "$NEW" "$SNAP"
 			publish_state "$SNAP"
 			collect_ambr
 		else
+			next_detail=$((now + 5))
+			next_basic=$((now + 5))
 			rm -f "$NEW"
 		fi
-	elif [ "$now" -ge "$next_basic" ]; then
-		next_basic=$((now + IDLE_INTERVAL))
-		if timeout 10 /usr/bin/air6-nw-api --basic >"$NEW" 2>/tmp/air6-modem-api-error; then
-			publish_state "$NEW"
-		fi
-		rm -f "$NEW"
 	fi
 	sleep 2
 done

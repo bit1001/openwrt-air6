@@ -13,6 +13,11 @@ for service in qmodem_network qmodem-settings qmodem_init qmodem_led qmodem_rebo
         "/etc/init.d/$service" disable >/dev/null 2>&1
     }
 done
+if uci -q get air6_modem_status.main >/dev/null; then
+    uci set air6_modem_status.main.enabled=1
+    uci set air6_modem_status.main.poll_seconds=10
+    uci commit air6_modem_status || exit 1
+fi
 /etc/init.d/air6-radio-intent enable
 /etc/init.d/air6-modem-status enable
 /etc/init.d/air6-modem-manager enable

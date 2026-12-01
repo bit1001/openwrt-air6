@@ -13,6 +13,8 @@ const ATCLI  = '/usr/bin/air6-modem-at';
 const SMSCLI = '/usr/bin/air6-modem-sms-send';
 const SNAPSHOT_MAX_AGE = 90;
 const IFACE  = 'modem5g';
+const HW_LTE_BANDS = [ 1, 3, 8, 28, 41, 42 ];
+const HW_NR_BANDS  = [ 1, 3, 8, 28, 41, 77, 78, 79 ];
 
 /* 本固件没有 fiberhome 的 board_name；有厂商 mipc_wan_cli 才说明是这颗集成模组。 */
 function board_ok() {
@@ -63,14 +65,83 @@ function network_state() {
 	let result = capture([ '/bin/ubus', 'call', `network.interface.${IFACE}`, 'status' ], 5);
 	let state = null;
 	try { state = json(result.output); } catch (e) {}
+	/* ql_datacall.sh configures SLAAC global IPv6 on ccmni* directly in kernel without netifd proto_add_ipv6_address. */
+	if (state?.up && state?.l3_device && !length(state['ipv6-address'] || [])) {
+		let v6 = capture([ '/sbin/ip', '-6', '-o', 'addr', 'show', 'dev', state.l3_device, 'scope', 'global' ], 2);
+		if (v6.code == 0 && length(v6.output)) {
+			let addrs = [];
+			for (let line in split(v6.output, '\n')) {
+				let m = match(line, /\binet6\s+([0-9a-fA-F:]+)\/([0-9]+)/);
+				if (m)
+					push(addrs, { address: m[1], mask: +m[2] });
+			}
+			if (length(addrs))
+				state['ipv6-address'] = addrs;
+		}
+	}
 	return state;
 }
 
 function cached_modem_state() {
-    /* Coalesce requests in the background worker, without blocking rpcd. */
-    writefile('/var/run/air6-modem-status.request', '1');
-    try { return json(readfile('/tmp/air6-modem-status.json') || '{}'); }
-    catch (e) { return {}; }
+	/* Coalesce requests in the background worker, without blocking rpcd. */
+	writefile('/var/run/air6-modem-status.request', '1');
+	try { return json(readfile('/tmp/air6-modem-status.json') || '{}'); }
+	catch (e) { return {}; }
+}
+
+function decode_band_mask(mask_hex, max_bands) {
+	if (type(mask_hex) != 'string' || !length(mask_hex))
+		return [];
+	let out = [];
+	let chunks = length(mask_hex) / 8;
+	for (let i = 0; i < chunks; i++) {
+		let word = hex(substr(mask_hex, i * 8, 8));
+		if (!word)
+			continue;
+		for (let b = 0; b < 32; b++) {
+			let band = i * 32 + b + 1;
+			if (band > max_bands)
+				break;
+			if ((word & (1 << b)) != 0)
+				push(out, band);
+		}
+	}
+	return out;
+}
+
+function merge_sorted_bands(base, extra) {
+	let out = [];
+	for (let b in base)
+		if (index(out, b) < 0)
+			push(out, b);
+	for (let b in extra)
+		if (index(out, b) < 0)
+			push(out, b);
+	return sort(out, (a, b) => a - b);
+}
+
+function fullband_state() {
+	let raw = readfile('/tmp/air6_n41_status');
+	if (!raw)
+		return { active: false };
+	let kv = {};
+	for (let tok in split(trim(raw), /[ \t\r\n]+/)) {
+		let eq = index(tok, '=');
+		if (eq > 0)
+			kv[substr(tok, 0, eq)] = substr(tok, eq + 1);
+	}
+	let st = kv.state || '';
+	let arch = kv.arch || '';
+	let ca = kv.ca || (index(arch, 'CA232') >= 0 ? '232' : '');
+	return {
+		active: index([ 'applied', 'already_active', 'upgraded' ], st) >= 0,
+		state: st,
+		arch: arch,
+		ca: ca,
+		plmn: kv.carrier || kv.plmn || '',
+		profile: kv.profile || '',
+		version: kv.ver || kv.version || ''
+	};
 }
 
 function session_ambr(network, rat) {
@@ -103,6 +174,12 @@ function status() {
 		return { available: true, initializing: true, network: network_json,
 			error: 'Waiting for the modem status collector' };
 
+	let serving_cell = filter(cached.cells || [], c => c.role == 'serving')[0] || {};
+	let pcc = filter(cached.carriers || [], c => c.role == 'PCC')[0] || {};
+	let pcc_meas = filter(cached.measurements || [], m => m.role == 'PCC')[0] || {};
+	let rssi_val = cached.RSSI ?? serving_cell.rssi ?? pcc_meas.rssi_dbm;
+	let rssi_str = rssi_val != null ? '' + rssi_val : '';
+
 	return {
 		available: true,
 		cached: true,
@@ -111,25 +188,41 @@ function status() {
 		api_errors: cached.api_errors || {},
 		carriers: cached.carriers || [],
 		ca: cached.ca || {},
+		endc: cached.endc || {},
+		measurements: cached.measurements || [],
+		fullband: fullband_state(),
 		session_ambr: session_ambr(network_json, cached.RAT),
 		imei: cached.IMEI || '',
 		imsi: cached.IMSI || '',
 		iccid: cached.ICCID || '',
 		sim: cached.SIM || 'unknown',
 		operator: cached.OPERATOR || '',
+		plmn: serving_cell.plmn || '',
 		registration: cached.REGISTRATION || 'unknown',
 		register_detail: cached.REGISTERED || 'NO',
 		rat: cached.RAT_RAW || cached.RAT || 'UNKNOWN',
 		signal: cached.SIGNAL || '',
+		rssi: rssi_str,
 		radio: cached.RADIO || '',
 		temperature: cached.TEMP || '',
 		band: cached.BAND || '',
+		dl_bw_mhz: pcc.dl_bandwidth_mhz,
+		ul_bw_mhz: pcc.ul_bandwidth_mhz,
+		dl_mimo: pcc.dl_mimo,
+		ul_mimo: pcc.ul_mimo,
+		dl_mcs: pcc.dl_mcs,
+		ul_mcs: pcc.ul_mcs,
+		rank: pcc_meas.rank_indicator,
+		path_loss: pcc_meas.path_loss_db,
+		beam_id: pcc_meas.best_beam_id,
+		ssb_rsrp: pcc_meas.ssb_rsrp_dbm ?? pcc_meas.best_beam_rsrp_dbm,
+		ssb_snr: pcc_meas.ssb_snr_db,
 		pci: cached.PCI || '',
 		arfcn: cached.ARFCN || '',
 		tac: cached.TAC || '',
 		cellid: cached.CELLID || '',
 		cesq: join(' · ', filter([
-			cached.RSSI ? `RSSI=${cached.RSSI} dBm` : null,
+			rssi_str ? `RSSI=${rssi_str} dBm` : null,
 			cached.RSRP ? `RSRP=${cached.RSRP} dBm` : null,
 			cached.RSRQ ? `RSRQ=${cached.RSRQ} dB` : null,
 			cached.SINR ? `SINR=${cached.SINR} dB` : null
@@ -210,7 +303,22 @@ const methods = {
         try { data = json(result.output); } catch (e) {}
         if (result.code != 0 || type(data) != 'object')
             return { error: 'Native band query failed', code: result.code || 5 };
-        return data;
+        if (type(data.current) == 'object' && type(data.supported) == 'object')
+            return data;
+        if (type(data.band_lock) == 'object') {
+            let lte_err = +(data.api_errors?.band_lock || 0);
+            let cur_lte = decode_band_mask(data.band_lock.lte_mask, 256);
+            let cur_nr  = decode_band_mask(data.band_lock.nr_mask, 1024);
+            return {
+                current: { error: lte_err ? 1 : 0, LTE: cur_lte, NR: cur_nr },
+                supported: {
+                    error: 0,
+                    LTE: merge_sorted_bands(HW_LTE_BANDS, cur_lte),
+                    NR: merge_sorted_bands(HW_NR_BANDS, cur_nr)
+                }
+            };
+        }
+        return { error: 'Band mask unavailable', code: 5 };
     } },
 	get_status: { call: function() { return status(); } },
 
@@ -221,7 +329,9 @@ const methods = {
         return { source: 'qlril-ubus', stale: !cached.UPDATED || age < 0 || age > SNAPSHOT_MAX_AGE,
             cache_age: cached.UPDATED && age >= 0 ? age : null,
             cells: cached.cells || [], carriers: cached.carriers || [],
-            ca: cached.ca || {}, api_errors: cached.api_errors || {},
+            ca: cached.ca || {}, endc: cached.endc || {},
+            measurements: cached.measurements || [],
+            api_errors: cached.api_errors || {},
             serving: { output: '' }, engineering: { output: '' },
             note: 'Native RIL API measurements; no AT polling' };
     } },
@@ -272,12 +382,12 @@ const methods = {
 	run_at: { args: { command: '' }, call: function(req) { return at(req.args?.command || ''); } },
 
 	get_network: { call: function() {
-		let state = capture([ '/bin/ubus', 'call', `network.interface.${IFACE}`, 'status' ], 5);
+		let state = network_state();
 		let config = capture([ '/sbin/uci', '-q', 'show', `network.${IFACE}` ], 5);
         config.output = join('\n', map(split(config.output, '\n'), line =>
             match(line, /\.(password|pincode)=/) ? replace(line, /=.*/, "='[hidden]'") : line));
 		let cached = cached_modem_state();
-		return { status: state.output, config: config.output,
+		return { status: state ? sprintf('%J', state) : '', config: config.output,
 			radio: cached.RADIO || '', rat: cached.RAT_RAW || cached.RAT || 'UNKNOWN', cached: true };
 	} },
 
@@ -298,4 +408,3 @@ const methods = {
 };
 
 return { 'luci.air6modem': methods };
-

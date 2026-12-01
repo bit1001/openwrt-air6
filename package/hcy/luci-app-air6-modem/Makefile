@@ -103,6 +103,8 @@ define Package/$(PKG_NAME)/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/air6modem
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/air6modem/overview_v11.js \
 		$(1)/www/luci-static/resources/view/air6modem/overview_v11.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/air6modem/overview_v12.js \
+		$(1)/www/luci-static/resources/view/air6modem/overview_v12.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/air6modem/bands_v3.js \
 		$(1)/www/luci-static/resources/view/air6modem/bands_v3.js
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/air6modem/network_v5.js \

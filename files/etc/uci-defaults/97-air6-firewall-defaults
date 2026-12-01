@@ -34,6 +34,11 @@ if [ -n "$(uci -q get uhttpd.main)" ]; then
 	uci -q commit uhttpd
 fi
 
+# Remove non-existent out-of-tree target/video feeds so apk update exits 0 cleanly
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+	sed -i '/targets\/mediatek\/mt6990/d; /\/video\/packages\.adb/d' /etc/apk/repositories.d/distfeeds.list
+fi
+
 # Pin br-lan MAC to factory raw1 mac0 so LAN MAC / IPv6 link-local stays deterministic across reboots
 raw1_dev=""
 for d in /sys/class/block/mmcblk0p*; do
