@@ -186,7 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
-          KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name Image -type f | head -n1)
+          KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name Image -type f -print -quit)
           KSIZE=$(stat -c%s "$KIMG")
           echo "Uncompressed kernel Image size (-O2): $KSIZE bytes (LK limit: 16777216 bytes)"
           if [ "$KSIZE" -ge 16777216 ]; then
@@ -195,7 +195,7 @@ jobs:
             make defconfig
             make target/linux/clean
             make target/linux/compile -j"$(nproc)" || make target/linux/compile -j1 V=s
-            KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name Image -type f | head -n1)
+            KIMG=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name Image -type f -print -quit)
             KSIZE=$(stat -c%s "$KIMG")
             echo "Uncompressed kernel Image size (-Os): $KSIZE bytes (LK limit: 16777216 bytes)"
             if [ "$KSIZE" -ge 16777216 ]; then
@@ -204,12 +204,12 @@ jobs:
             fi
           fi
 
-          LINUX_BUILD=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -maxdepth 1 -type d -name 'linux-6.18*' | head -n1)
+          LINUX_BUILD=$(find build_dir/target-aarch64*/linux-mediatek_mt6990 -maxdepth 1 -type d -name 'linux-6.18*' -print -quit)
           VMLINUX="$LINUX_BUILD/vmlinux"
           KVER=$(cat "$LINUX_BUILD/include/config/kernel.release")
           echo "Verified kernel.release = $KVER"
           [ "$KVER" = "6.18.51" ] || { echo "ERROR: Expected kernel 6.18.51 to match signed boot_b, got $KVER!" >&2; exit 1; }
-          EARLY_KO=$(find "$LINUX_BUILD" -name '*.ko' -type f | head -n1)
+          EARLY_KO=$(find "$LINUX_BUILD" -name '*.ko' -type f -print -quit)
           if [ -n "$EARLY_KO" ]; then
             EARLY_MSZ=$(readelf -SW "$EARLY_KO" | awk '$2 == ".gnu.linkonce.this_module" {print $6}')
             echo "Early in-tree module check: $EARLY_KO -> .gnu.linkonce.this_module = 0x$EARLY_MSZ"
@@ -251,10 +251,13 @@ jobs:
           set -euo pipefail
           echo "=== Verifying built .ko module vermagic & 704-byte (0x2c0) struct module ABI ==="
           for ko in $(find build_dir/target-aarch64*/linux-mediatek_mt6990 -name 'mt_wifi.ko' -o -name 'hwnat.ko' -o -name 'cfg80211.ko' -o -name 'cls_bpf.ko' -o -name 'act_bpf.ko' | sort -u); do
-            vm=$(strings "$ko" | grep '^vermagic=' | head -n1)
+            vm=$(strings "$ko" | awk '/^vermagic=/ && !f {print; f=1}')
             msz=$(readelf -SW "$ko" | awk '$2 == ".gnu.linkonce.this_module" {print $6}')
             echo "  $ko -> $vm | this_module=0x$msz"
-            echo "$vm" | grep -q '^vermagic=6.18.51 SMP mod_unload aarch64' || { echo "ERROR: vermagic mismatch in $ko: $vm" >&2; exit 1; }
+            case "$vm" in
+              "vermagic=6.18.51 SMP mod_unload aarch64"*) ;;
+              *) echo "ERROR: vermagic mismatch in $ko: $vm" >&2; exit 1 ;;
+            esac
             [ "$msz" = "0002c0" ] || { echo "ERROR: .gnu.linkonce.this_module size 0x$msz != 0x0002c0 (704 B) in $ko!" >&2; exit 1; }
           done
           cp -f /tmp/air6-btf-stage/vmlinux-*.btf.elf bin/targets/mediatek/mt6990/
