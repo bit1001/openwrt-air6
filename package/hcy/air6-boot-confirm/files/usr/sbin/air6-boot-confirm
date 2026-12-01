@@ -1,8 +1,6 @@
 #!/bin/sh
-# Confirm the running slot once userspace is healthy and pin it as the boot target.
-# This is the firmware-side anti-rollback guard: every successful boot re-asserts
-# the running slot's priority so a quick reboot (e.g. while tuning Wi-Fi) cannot
-# drain the bootloader retry counter and fall back to the other slot.
+# Confirm the running slot only after userspace & LAN networking are genuinely healthy
+# and uptime >= 75s (so delayed services have started without crashing or blackholing LAN).
 set -eu
 
 log() { logger -t air6-boot-confirm "$*"; }
@@ -18,19 +16,24 @@ case " $(cat /proc/cmdline) " in
  *) log 'Unknown root slot; refusing write'; exit 1 ;;
 esac
 
-# Wait (max 60 s) until the overlay is writable and ubus answers, instead of a
-# fixed 90 s sleep: a reboot inside that window used to skip confirmation.
+ok=0
 i=0
-while [ "$i" -lt 60 ]; do
-	if grep -q ' /overlay .*rw' /proc/mounts 2>/dev/null &&
-	   ubus call system board >/dev/null 2>&1; then
+while [ "$i" -lt 150 ]; do
+	up_sec="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
+	if [ "$up_sec" -ge 75 ] &&
+	   grep -q ' /overlay .*rw' /proc/mounts 2>/dev/null &&
+	   ubus call system board >/dev/null 2>&1 &&
+	   ip -4 addr show dev br-lan 2>/dev/null | grep -q 'inet ' &&
+	   pidof dropbear >/dev/null 2>&1 &&
+	   pidof dnsmasq >/dev/null 2>&1; then
+		ok=1
 		break
 	fi
-	sleep 3
-	i=$((i + 3))
+	sleep 5
+	i=$((i + 5))
 done
-if ! grep -q ' /overlay .*rw' /proc/mounts 2>/dev/null; then
-	log 'overlay not writable; boot not confirmed'
+if [ "$ok" != 1 ]; then
+	log 'health/uptime check not satisfied within 150s; boot not confirmed (leaving fallback armed)'
 	exit 1
 fi
 
@@ -44,7 +47,7 @@ fi
 # 2) pin this slot as the preferred boot target (anti-rollback)
 if /usr/sbin/air6-ui-slotctl "$slot" --i-have-backed-up-misc >/tmp/air6-boot-confirm.log 2>&1; then
 	sync
-	log "slot=$slot retry=$before -> 00, priority pinned"
+	log "slot=$slot retry=$before -> 00, priority pinned after 75s health check"
 else
 	log "slot=$slot retry=$before -> 00, priority pin failed (see /tmp/air6-boot-confirm.log)"
 fi

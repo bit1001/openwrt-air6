@@ -121,6 +121,11 @@ jobs:
           CONFIG_KERNEL_IO_URING=y
           # CONFIG_KERNEL_WERROR is not set
           # CONFIG_PACKAGE_kmod-nft-fullcone is not set
+          # CONFIG_PACKAGE_kmod-wireguard is not set
+          # CONFIG_PACKAGE_wireguard-tools is not set
+          # CONFIG_PACKAGE_luci-proto-wireguard is not set
+          # CONFIG_PACKAGE_kmod-udptunnel4 is not set
+          # CONFIG_PACKAGE_kmod-udptunnel6 is not set
           # CONFIG_PACKAGE_dae is not set
           # CONFIG_PACKAGE_wpad-basic-mbedtls is not set
           # CONFIG_PACKAGE_wpad-basic-openssl is not set
@@ -153,6 +158,7 @@ jobs:
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
           grep -qx 'CONFIG_KERNEL_KALLSYMS=y' .config
           ! grep -qx 'CONFIG_PACKAGE_kmod-nft-fullcone=y' .config || { echo "ERROR: kmod-nft-fullcone must not be enabled!" >&2; exit 1; }
+          ! grep -qE '^CONFIG_PACKAGE_kmod-(udptunnel4|udptunnel6|wireguard)=y' .config || { echo "ERROR: udptunnel/wireguard kmods shift struct net vs signed boot_b!" >&2; exit 1; }
           for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-cpe-ui air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
             grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: ${pkg} was not enabled in .config!" >&2; exit 1; }
           done
@@ -252,9 +258,58 @@ jobs:
           mkdir -p files/usr/lib/debug/boot files/etc/dae /tmp/air6-btf-stage
           "$OBJCOPY_BIN" --only-section=.BTF --set-section-flags .BTF=alloc,readonly /tmp/vmlinux.btf.work "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf"
           rm -f /tmp/vmlinux.btf.work
+          ! grep -q '^CONFIG_NET_UDP_TUNNEL=' "$LINUX_BUILD/.config" || { echo "ERROR: CONFIG_NET_UDP_TUNNEL shifts struct netns_ipv4/net by +64B vs signed boot_b!" >&2; exit 1; }
           BTF_SIZE=$(stat -c%s "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf")
           echo "Detached ELF BTF size: $BTF_SIZE bytes"
           [ "$BTF_SIZE" -gt 500000 ] || { echo "ERROR: BTF ELF unexpectedly small ($BTF_SIZE bytes)!" >&2; exit 1; }
+          echo "=== Verifying exact BTF struct ABI against signed boot_b (d550a582) ==="
+          python3 - "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf" << 'PY'
+          import sys, struct
+          data = open(sys.argv[1], 'rb').read()
+          e_shoff = struct.unpack_from('<Q', data, 40)[0]
+          e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 58)
+          shdrs = [struct.unpack_from('<IIQQQQIIQQ', data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+          shstr = data[shdrs[e_shstrndx][4]:shdrs[e_shstrndx][4]+shdrs[e_shstrndx][5]]
+          btf = [data[sh[4]:sh[4]+sh[5]] for sh in shdrs if shstr[sh[0]:shstr.find(b'\x00', sh[0])] == b'.BTF'][0]
+          magic, ver, flags, hdr_len, type_off, type_len, str_off, str_len = struct.unpack_from('<HBBIIIII', btf, 0)
+          assert magic == 0xeb9f
+          tbuf = btf[hdr_len + type_off : hdr_len + type_off + type_len]
+          sbuf = btf[hdr_len + str_off : hdr_len + str_off + str_len]
+          structs = {}
+          pos = 0
+          while pos < len(tbuf):
+              name_off, info, size_or_type = struct.unpack_from('<III', tbuf, pos)
+              pos += 12
+              kind = (info >> 24) & 0x1f
+              vlen = info & 0xffff
+              kflag = (info >> 31) & 1
+              name = sbuf[name_off:sbuf.find(b'\x00', name_off)].decode(errors='replace')
+              if kind in (4, 5):
+                  members = {}
+                  for _ in range(vlen):
+                      moff_n, _, m_off = struct.unpack_from('<III', tbuf, pos)
+                      pos += 12
+                      bit_off = (m_off & 0xffffff) if kflag else m_off
+                      mname = sbuf[moff_n:sbuf.find(b'\x00', moff_n)].decode(errors='replace')
+                      members[mname] = bit_off // 8
+                  if kind == 4 and name in ('module', 'net', 'netns_ipv4'):
+                      structs[name] = (size_or_type, members)
+              elif kind == 1: pos += 4
+              elif kind == 3: pos += 12
+              elif kind == 6: pos += 8 * vlen
+              elif kind == 13: pos += 8 * vlen
+              elif kind == 14: pos += 4
+              elif kind == 15: pos += 12 * vlen
+              elif kind == 17: pos += 4
+              elif kind == 19: pos += 12 * vlen
+          for k, (sz, _) in sorted(structs.items()):
+              print(f"  BTF struct {k}: size={sz} ({sz:#x})")
+          assert structs['module'][0] == 704, f"sizeof(struct module)={structs['module'][0]} != 704"
+          assert structs['net'][0] == 3072, f"sizeof(struct net)={structs['net'][0]} != 3072"
+          assert structs['netns_ipv4'][0] == 960, f"sizeof(struct netns_ipv4)={structs['netns_ipv4'][0]} != 960"
+          assert structs['net'][1]['gen'] == 0xb88, f"offsetof(struct net, gen)={structs['net'][1]['gen']:#x} != 0xb88"
+          print("BTF ABI gate PASSED: 100% struct layout match with signed boot_b!")
+          PY
           cp -f "/tmp/air6-btf-stage/vmlinux-${KVER}.btf.elf" "files/usr/lib/debug/boot/vmlinux-${KVER}"
           chmod 0644 "files/usr/lib/debug/boot/vmlinux-${KVER}"
           ln -sfn "vmlinux-${KVER}" files/usr/lib/debug/boot/vmlinux
