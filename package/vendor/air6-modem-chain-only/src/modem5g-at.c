@@ -18,10 +18,10 @@
 #define ATCID_PORT 17171
 #define AT_TIMEOUT_MS 8000
 #define SMS_TIMEOUT_MS 18000
-#define LOCK_WAIT_MS 1500
-#define CONTROL_LOCK "/var/lock/modem5g-at.lock"
-#define FAILURE_MARKER "/tmp/modem5g-at.failed"
-#define CIRCUIT_BREAK_SECONDS 30
+#define LOCK_WAIT_MS 4000
+#define CONTROL_LOCK "/var/lock/air6-atcid.lock"
+#define FAILURE_MARKER "/tmp/air6-atcid.failed"
+#define CIRCUIT_BREAK_SECONDS 15
 
 static bool circuit_is_open(void)
 {
@@ -159,8 +159,9 @@ int main(int argc, char **argv)
 	pfd.fd = fd;
 
 	/* Stock atcid emits a connection prompt.  Drain it so it cannot be
-	 * mistaken for the CMGS body prompt. */
-	if (poll(&pfd, 1, 1000) > 0)
+	 * mistaken for the CMGS body prompt.  On 127.0.0.1 loopback this arrives
+	 * in <1 ms if present; do not block 1000 ms on silent atcid builds. */
+	if (poll(&pfd, 1, 25) > 0)
 		(void)read(fd, output, sizeof(output));
 	memset(output, 0, sizeof(output));
 

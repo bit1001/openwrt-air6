@@ -17,10 +17,10 @@ read_value() {
 }
 
 read_policy() {
-    enabled=$(read_value 'AT+ESBP=3,993') || return 1
+    enabled=$(read_value 'AT+ESBP=7,"SBP_NR_CA"' || read_value 'AT+ESBP=3,993') || return 1
     case "$enabled" in 0|1) ;; *) return 1;; esac
-    dl_limit=$(read_value 'AT+ESBP=4,77') || return 1
-    fr1_limit=$(read_value 'AT+ESBP=4,171') || return 1
+    dl_limit=$(read_value 'AT+ESBP=8,"SBP_NR_CA_MAX_CC_NUM"' || read_value 'AT+ESBP=4,77') || return 1
+    fr1_limit=$(read_value 'AT+ESBP=8,"SBP_NR_CA_MAX_CC_FR1_NUM"' || read_value 'AT+ESBP=4,171') || return 1
     [ "$dl_limit" -ge 1 ] && [ "$dl_limit" -le 16 ] &&
         [ "$fr1_limit" -ge 1 ] && [ "$fr1_limit" -le 16 ]
 }
@@ -51,7 +51,7 @@ fi
 
 case "$op" in
     on|off)
-        opcode=5 key=SBP_NR_CA query='AT+ESBP=3,993' original=$enabled
+        opcode=5 key=SBP_NR_CA query='AT+ESBP=7,"SBP_NR_CA"' original=$enabled
         desired=0
         [ "$op" != on ] || desired=1
         ;;
@@ -59,7 +59,7 @@ case "$op" in
         [ "$enabled" = 1 ] || { reply 0 'Enable NR CA before selecting a limit'; exit 2; }
         [ "$op" -le "$fr1_limit" ] || { reply 0 'Selected limit exceeds the modem FR1 policy'; exit 2; }
         # Preserve the modem's FR1-specific cap and uplink policy.
-        opcode=6 key=SBP_NR_CA_MAX_CC_NUM query='AT+ESBP=4,77' original=$dl_limit desired=$op
+        opcode=6 key=SBP_NR_CA_MAX_CC_NUM query='AT+ESBP=8,"SBP_NR_CA_MAX_CC_NUM"' original=$dl_limit desired=$op
         ;;
 esac
 if [ "$original" = "$desired" ]; then

@@ -96,6 +96,23 @@ static int refresh_nr_supported_mask_and_mrs(void){
  return 0;
 }
 
+static int check_native_rom(void){
+ TRY(detect_modem_profile());
+ U sku=0,fe_root=0;unsigned char fb[56],lcnt=0,ncnt_b[2]={0};
+ TRY(readword(ADDR_CDF_COMMON+0x28U,&sku));if(!valid_ptr(sku))return -350;
+ TRY(readword(sku,&fe_root));if(!valid_ptr(fe_root))return -350;
+ TRY(readmem(fe_root,fb,56U));
+ TRY(readmem(g_md->lte_sb_cfg_num,&lcnt,1U));
+ TRY(readmem(g_md->nr_sb_cfg_num,ncnt_b,2U));
+ U lfe=r32(fb+40U),nfe=r32(fb+48U),nsb=r16(ncnt_b);
+ if(lfe==10U&&nfe==22U&&(U)lcnt==6U&&nsb==8U&&fe_root>=0x60000000U&&fe_root<0x70000000U){
+  printf("NATIVE_FULLBAND_ROM profile=%s fe_root=0x%08x lte_fe=%u nr_fe=%u lte_sb=%u nr_sb=%u\n",
+   g_md->name,fe_root,lfe,nfe,(U)lcnt,nsb);
+  return 0;
+ }
+ return -1;
+}
+
 static int probe_readonly(const char *profile_path){
  TRY(detect_modem_profile());
  TRY(read_profile(profile_path));
@@ -283,13 +300,14 @@ int runner_main(int argc,char **argv){
 int main(int argc,char **argv){
 #endif
  int is_detect=(argc==2&&!strcmp(argv[1],"detect"));
- if(argc<2||(!is_detect&&argc<3)){printf("detect | probe-readonly PROFILE | apply-rf-off PROFILE STATE_DIR | upgrade-ca STATE_DIR | refresh-ca STATE_DIR | verify-normal STATE_DIR | release-lifetime STATE_DIR\n");return 2;}
+ int is_check_native=(argc==2&&!strcmp(argv[1],"check-native"));
+ if(argc<2||(!(is_detect||is_check_native)&&argc<3)){printf("detect | check-native | probe-readonly PROFILE | apply-rf-off PROFILE STATE_DIR | upgrade-ca STATE_DIR | refresh-ca STATE_DIR | verify-normal STATE_DIR | release-lifetime STATE_DIR\n");return 2;}
  int is_probe=(argc==3&&!strcmp(argv[1],"probe-readonly"));
  int is_refresh=(argc==3&&!strcmp(argv[1],"refresh-ca"));
  int is_upgrade=(argc==3&&!strcmp(argv[1],"upgrade-ca"));
- if(!(is_detect||is_probe||is_refresh||is_upgrade||(argc==4&&!strcmp(argv[1],"apply-rf-off"))||(argc==3&&(!strcmp(argv[1],"verify-normal")||!strcmp(argv[1],"release-lifetime")))))return 2;
+ if(!(is_detect||is_check_native||is_probe||is_refresh||is_upgrade||(argc==4&&!strcmp(argv[1],"apply-rf-off"))||(argc==3&&(!strcmp(argv[1],"verify-normal")||!strcmp(argv[1],"release-lifetime")))))return 2;
  alarm(600);if(ccci_ccb_register(0,2)<=0)return 60;struct config c={0};int rc=ccci_ccb_get_config(0,2,0,&c);
- if(!rc){ul_page=c.ul_page;rc=is_detect?detect_modem_profile():(is_probe?probe_readonly(argv[2]):(argc==4?apply(argv[2],argv[3]):verify(argv[2],is_upgrade?3:(is_refresh?2:!strcmp(argv[1],"release-lifetime")))));}
+ if(!rc){ul_page=c.ul_page;rc=is_detect?detect_modem_profile():(is_check_native?check_native_rom():(is_probe?probe_readonly(argv[2]):(argc==4?apply(argv[2],argv[3]):verify(argv[2],is_upgrade?3:(is_refresh?2:!strcmp(argv[1],"release-lifetime"))))));}
  ccci_ccb_unregister();alarm(0);if(rc)printf("n41 native failed %d\n",rc);return rc?1:0;
 }
 #ifndef SIM_HOST_TEST

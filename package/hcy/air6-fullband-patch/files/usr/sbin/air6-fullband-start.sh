@@ -54,7 +54,7 @@ at() {
 		rc=$?
 		txt="$(tr -d '\r' <"$out" 2>/dev/null || true)"
 		rm -f "$out"
-		if [ "$rc" -eq 0 ] && [ -n "$txt" ]; then
+		if [ -n "$txt" ] && { [ "$rc" -eq 0 ] || printf '%s\n' "$txt" | grep -qE '(^|[[:space:]])(OK|ERROR|\+CME ERROR:|\+CMS ERROR:)'; }; then
 			printf '%s\n' "$txt"
 			return 0
 		fi
@@ -181,8 +181,10 @@ if [ -f "$SEED_DIR/NL06_001_patched" ] && [ -d /mnt/vendor/nvdata/md/NVRAM/CALIB
 		chmod 0644 /mnt/vendor/nvdata/md/NVRAM/CALIBRAT/NL06_001
 		sync
 		log "Re-restored CALIBRAT/NL06_001 after BinRegion sync; reloading MD1"
-		at "AT+CFUN=1,1" 8 >/dev/null || true
+		/usr/bin/timeout 6 mipc_wan_cli --at_cmd "AT+CFUN=1,1" >/dev/null 2>&1 || true
 		sleep 6
+		rm -f /tmp/air6-atcid.failed /tmp/modem5g-at.failed /tmp/air6-modem-at.failed 2>/dev/null || true
+		[ -x /etc/init.d/atcid ] && /etc/init.d/atcid restart >/dev/null 2>&1 || true
 		wait_md1_ready || true
 	fi
 fi
@@ -308,22 +310,35 @@ if [ -n "$SBP" ] && uci_bool auto_apn_sbp 1; then
 	fi
 fi
 
-# 5. Enable 18 MediaTek NR/LTE CA, 4x4 MIMO, UL MIMO & SRS TX Switch SBP flags (matching air6-open start.sh)
-log "Enabling 18 MediaTek NR/LTE CA, 4x4 MIMO & SRS SBP flags..."
+# 5. Enable MediaTek MD800 NR/LTE CA, 4CC FR1, 2CC UL, VoNR & SRS TX Switch SBP flags
+log "Enabling MediaTek NR/LTE CA, 4CC & SRS SBP flags..."
 at 'AT+EGMC=1,"NR_CAP_UPDATE",0' 8 >/dev/null
-for feat in \
-	SBP_NR_CA SBP_NR_UL_CA SBP_NR_DL_2CC SBP_NR_DL_3CC SBP_NR_DL_4CC \
-	SBP_NR_FR1_DL_CA SBP_NR_INTRA_BAND_CA SBP_NR_INTER_BAND_CA SBP_NR_CA_SUPPORT \
-	SBP_NR_SRS_TX_SWITCH SBP_NR_UL_MIMO SBP_NR_DL_4X4_MIMO SBP_NR_VONR \
-	SBP_LTE_CA SBP_CA_SUPPORT SBP_ELTE_CA SBP_ENDC SBP_NR_SA_CA SBP_DISABLE_NR_CA_RESTRICT; do
+for feat in SBP_NR_CA SBP_NR_SRS_TX_SWITCH SBP_LTE_CA SBP_NW_SUPPORT_VONR; do
 	at "AT+ESBP=5,\"$feat\",1" 5 >/dev/null
 done
+at 'AT+ESBP=6,"SBP_NR_CA_MAX_CC_NUM",4' 5 >/dev/null
+at 'AT+ESBP=6,"SBP_NR_CA_MAX_CC_FR1_NUM",4' 5 >/dev/null
+at 'AT+ESBP=6,"SBP_NR_CA_MAX_UL_CC_NUM",2' 5 >/dev/null
 at 'AT+ECASW=1' 5 >/dev/null
 at 'AT+ECAINFO=1' 5 >/dev/null
 
-# 6. Set EPBSEH band mask
-if ! at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 8 | grep -q "OK"; then
-	at "AT+EPBSEH=\"00000002\",\"00000080\",\"0000008100000300\",\"$PRE_NR_EPBSEH\"" 8 >/dev/null
+# 6. Set EPBSEH band mask (preserve explicit user band lock across reboots if SIM unchanged)
+EPBSEH_CHANGED=0
+USER_BAND_LOCK=0
+if [ "$SIM_CHANGED" = "0" ] && [ -f /etc/modem5g-lock.state ] &&
+   grep -qx 'MODE=bands' /etc/modem5g-lock.state 2>/dev/null &&
+   grep -qx 'STATUS=verified' /etc/modem5g-lock.state 2>/dev/null; then
+	USER_BAND_LOCK=1
+fi
+
+if [ "$USER_BAND_LOCK" = "0" ]; then
+	cur_epbseh="$(at 'AT+EPBSEH?' 5)"
+	if ! printf '%s\n' "$cur_epbseh" | grep -qi "\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\""; then
+		EPBSEH_CHANGED=1
+		if ! at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 8 | grep -q "OK"; then
+			at "AT+EPBSEH=\"00000002\",\"00000080\",\"0000008100000300\",\"$PRE_NR_EPBSEH\"" 8 >/dev/null
+		fi
+	fi
 fi
 rm -f /mnt/vendor/nvdata/md/NVRAM/NVD_DATA/NR11_001 2>/dev/null || true
 
@@ -331,144 +346,172 @@ SAVED_ERAT="$(at "AT+ERAT?" 5 | awk -F, '/^\+ERAT:/ {gsub(/ /,"",$3);gsub(/ /,""
 printf '%s\n' "$SAVED_ERAT" | grep -Eq '^[0-9]+,[0-9]+$' || SAVED_ERAT="21,128"
 [ "$SAVED_ERAT" = "3,0" ] && SAVED_ERAT="21,128"
 
-# 7. Pause modem5g, CFUN=0, inject FullBand + PA100 + CA-232 + SRS 2T4R/1T4R + MML1 via CCB, CFUN=1, verify-normal, ifup modem5g
-WAS_IF_UP=0
-if ubus call "network.interface.$CELL_IFACE" status 2>/dev/null | grep -q '"up": *true'; then
-	WAS_IF_UP=1
-fi
-ifdown "$CELL_IFACE" >/dev/null 2>&1 || true
-ql_datacall --data_call_deact 1 >/dev/null 2>&1 || true
-[ "$WAS_IF_UP" = "1" ] && sleep 3
-
+# 7. Check if modem already has native ROM/DRDI FullBand (e.g. Iteration 9 V86.P56); else inject via CCB
 APPLY_FALLBACK=0
-if [ -L "$STATE_ROOT/current" ] && "$N41_BIN" verify-normal "$STATE_ROOT/current" >/dev/null 2>&1; then
-	MD_PROF="$(tr -d '\000\r\n ' <"$STATE_ROOT/current/md_profile" 2>/dev/null || echo "auto")"
-	log "Modem RAM tables already active ($MD_PROF, FullBand + CA-232 + SRS + MML1)"
-	at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 8 >/dev/null || true
+NEED_REREG=1
+NATIVE_ROM_INFO="$("$N41_BIN" check-native 2>/dev/null | grep '^NATIVE_FULLBAND_ROM ' || true)"
+if [ -n "$NATIVE_ROM_INFO" ]; then
+	rm -f "$STATE_ROOT/current"
+	MD_PROF="$(printf '%s\n' "$NATIVE_ROM_INFO" | sed -n 's/.*profile=\([^ ]*\).*/\1/p')"
+	[ -n "$MD_PROF" ] || MD_PROF="V86.P56"
+	if [ "$USER_BAND_LOCK" = "0" ] && [ "$EPBSEH_CHANGED" = "1" ]; then
+		at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 8 >/dev/null || true
+	fi
 	if [ "$SBP_CHANGED" = "1" ] || [ "$SIM_CHANGED" = "1" ]; then
 		at "AT+COPS=2" 15 >/dev/null
 		at "AT+ERAT=3,0" 8 >/dev/null
-		"$N41_BIN" refresh-ca "$STATE_ROOT/current" >/dev/null 2>&1 || true
 		at "AT+ERAT=$SAVED_ERAT" 8 >/dev/null
 		at "AT+ESBP=1,1533,1,1" 8 >/dev/null
-	fi
-	printf 'boot=%s state=applied arch=CA232_FULLBAND substate=already_active profile=%s verify_rc=0 carrier=%s ts=%s\n' \
-		"$BOOT_ID" "$MD_PROF" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
-else
-	mkdir -p "$RUN_DIR"
-	rm -rf "$RUN_DIR/native"
-	ln -sfn "$RUN_DIR/native" "$STATE_ROOT/current"
-	at "AT+COPS=2" 15 >/dev/null
-	at "AT+CFUN=0" 20 >/dev/null
-	CFUN_OK=0
-	for _i in 1 2 3 4 5 6; do
-		if at "AT+CFUN?" 5 | grep -Eq '^\+CFUN: *0([^0-9]|$)'; then
-			CFUN_OK=1
-			break
+	elif [ "$EPBSEH_CHANGED" = "0" ]; then
+		if_st="$(ubus call "network.interface.$CELL_IFACE" status 2>/dev/null || true)"
+		if printf '%s\n' "$if_st" | grep -qE '"(up|pending)": *true'; then
+			NEED_REREG=0
 		fi
-		[ "$_i" = "3" ] && at "AT+CFUN=0" 15 >/dev/null
-		sleep 1
-	done
+	fi
+	printf 'boot=%s state=applied arch=NATIVE_ROM_FULLBAND ca=218 ver=26.12.01 profile=%s verify_rc=0 carrier=%s ts=%s\n' \
+		"$BOOT_ID" "$MD_PROF" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
+	log "Detected native FullBand + PA100 + CA-218 ROM ($MD_PROF); skipping redundant CCB RAM injection"
+else
+	WAS_IF_UP=0
+	if ubus call "network.interface.$CELL_IFACE" status 2>/dev/null | grep -q '"up": *true'; then
+		WAS_IF_UP=1
+	fi
+	ifdown "$CELL_IFACE" >/dev/null 2>&1 || true
+	ql_datacall --data_call_deact 1 >/dev/null 2>&1 || true
+	[ "$WAS_IF_UP" = "1" ] && sleep 3
 
-	APPLY_RC=1
-	MD1_RELOAD_FLAG="/tmp/air6-md1-reloaded.$BOOT_ID"
-	for _try in 1 2 3; do
-		[ ! -f "$RUN_DIR/native/modem_restart_required" ] && rm -rf "$RUN_DIR/native"
-		killall -9 mipc_wan_cli 2>/dev/null || true
-		APPLY_RC=0
-		"$N41_BIN" apply-rf-off "$PROFILE" "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || APPLY_RC=$?
-		[ "$APPLY_RC" = "0" ] && break
-		FAIL_CODE="$(hexdump -e '1/4 "%d"' "$RUN_DIR/native/failure_code.bin" 2>/dev/null || true)"
-		log "n41_native_runner apply-rf-off attempt $_try rc=$APPLY_RC fail_code=${FAIL_CODE:-none} (cfun_off=$CFUN_OK)"
-		if [ "$_try" = "1" ] && [ "$CFUN_OK" = "0" ]; then
-			at "AT+CFUN=0" 15 >/dev/null
-			sleep 2
-			at "AT+CFUN?" 5 | grep -Eq '^\+CFUN: *0([^0-9]|$)' && CFUN_OK=1 || true
-		elif [ "$_try" -lt 3 ] && [ ! -f "$MD1_RELOAD_FLAG" ]; then
-			touch "$MD1_RELOAD_FLAG"
-			log "MD1 RAM dirty or pre-upgrade state detected; reloading clean MD1 once via AT+CFUN=1,1"
-			at "AT+EMETACFG=0" 6 >/dev/null || true
-			at "AT+CFUN=1,1" 8 >/dev/null || true
-			_mi=0
-			while [ "$_mi" -lt 25 ]; do
-				sleep 1
-				_mi=$((_mi + 1))
-				[ "$_mi" -ge 6 ] && grep -q "md1:4" /sys/kernel/ccci/boot 2>/dev/null && break
-			done
-			sleep 3
-			wait_md1_ready || true
-			[ "$SIM_PRESENT" = "1" ] && wait_sim 30 || true
-			if [ -n "$SBP" ] && [ "$SBP" != "0" ]; then
-				cur_sbp_rl="$(at "AT+EDSBP?" 5 | sed -n 's/^+EDSBP: *\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-				[ -n "$cur_sbp_rl" ] && [ "$cur_sbp_rl" != "$SBP" ] && at "AT+EDSBP=$SBP" 10 >/dev/null || true
-			fi
-			ifdown "$CELL_IFACE" >/dev/null 2>&1 || true
-			ql_datacall --data_call_deact 1 >/dev/null 2>&1 || true
+	if [ -L "$STATE_ROOT/current" ] && "$N41_BIN" verify-normal "$STATE_ROOT/current" >/dev/null 2>&1; then
+		MD_PROF="$(tr -d '\000\r\n ' <"$STATE_ROOT/current/md_profile" 2>/dev/null || echo "auto")"
+		log "Modem RAM tables already active ($MD_PROF, FullBand + CA-232 + SRS + MML1)"
+		at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 8 >/dev/null || true
+		if [ "$SBP_CHANGED" = "1" ] || [ "$SIM_CHANGED" = "1" ]; then
 			at "AT+COPS=2" 15 >/dev/null
-			at "AT+CFUN=0" 20 >/dev/null
-			CFUN_OK=0
-			for _cf in 1 2 3 4 5 6; do
-				if at "AT+CFUN?" 5 | grep -Eq '^\+CFUN: *0([^0-9]|$)'; then
-					CFUN_OK=1
-					break
-				fi
-				[ "$_cf" = "3" ] && at "AT+CFUN=0" 15 >/dev/null
-				sleep 1
-			done
-			rm -rf "$RUN_DIR/native"
+			at "AT+ERAT=3,0" 8 >/dev/null
+			"$N41_BIN" refresh-ca "$STATE_ROOT/current" >/dev/null 2>&1 || true
+			at "AT+ERAT=$SAVED_ERAT" 8 >/dev/null
+			at "AT+ESBP=1,1533,1,1" 8 >/dev/null
+		fi
+		printf 'boot=%s state=applied arch=CA232_FULLBAND substate=already_active profile=%s verify_rc=0 carrier=%s ts=%s\n' \
+			"$BOOT_ID" "$MD_PROF" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
+	else
+		mkdir -p "$RUN_DIR"
+		rm -rf "$RUN_DIR/native"
+		ln -sfn "$RUN_DIR/native" "$STATE_ROOT/current"
+		at "AT+COPS=2" 15 >/dev/null
+		at "AT+CFUN=0" 20 >/dev/null
+		CFUN_OK=0
+		for _i in 1 2 3 4 5 6; do
+			if at "AT+CFUN?" 5 | grep -Eq '^\+CFUN: *0([^0-9]|$)'; then
+				CFUN_OK=1
+				break
+			fi
+			[ "$_i" = "3" ] && at "AT+CFUN=0" 15 >/dev/null
+			sleep 1
+		done
+
+		APPLY_RC=1
+		MD1_RELOAD_FLAG="/tmp/air6-md1-reloaded.$BOOT_ID"
+		for _try in 1 2 3; do
+			[ ! -f "$RUN_DIR/native/modem_restart_required" ] && rm -rf "$RUN_DIR/native"
 			killall -9 mipc_wan_cli 2>/dev/null || true
 			APPLY_RC=0
 			"$N41_BIN" apply-rf-off "$PROFILE" "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || APPLY_RC=$?
-			[ "$APPLY_RC" = "0" ] && { log "apply-rf-off succeeded after clean MD1 reload"; break; }
-			break
-		else
-			break
-		fi
-	done
+			[ "$APPLY_RC" = "0" ] && break
+			FAIL_CODE="$(hexdump -e '1/4 "%d"' "$RUN_DIR/native/failure_code.bin" 2>/dev/null || true)"
+			log "n41_native_runner apply-rf-off attempt $_try rc=$APPLY_RC fail_code=${FAIL_CODE:-none} (cfun_off=$CFUN_OK)"
+			if [ "$_try" = "1" ] && [ "$CFUN_OK" = "0" ]; then
+				at "AT+CFUN=0" 15 >/dev/null
+				sleep 2
+				at "AT+CFUN?" 5 | grep -Eq '^\+CFUN: *0([^0-9]|$)' && CFUN_OK=1 || true
+			elif [ "$_try" -lt 3 ] && [ ! -f "$MD1_RELOAD_FLAG" ]; then
+				touch "$MD1_RELOAD_FLAG"
+				log "MD1 RAM dirty or pre-upgrade state detected; reloading clean MD1 once via AT+CFUN=1,1"
+				at "AT+EMETACFG=0" 6 >/dev/null || true
+				at "AT+CFUN=1,1" 8 >/dev/null || true
+				_mi=0
+				while [ "$_mi" -lt 25 ]; do
+					sleep 1
+					_mi=$((_mi + 1))
+					[ "$_mi" -ge 6 ] && grep -q "md1:4" /sys/kernel/ccci/boot 2>/dev/null && break
+				done
+				sleep 3
+				wait_md1_ready || true
+				[ "$SIM_PRESENT" = "1" ] && wait_sim 30 || true
+				if [ -n "$SBP" ] && [ "$SBP" != "0" ]; then
+					cur_sbp_rl="$(at "AT+EDSBP?" 5 | sed -n 's/^+EDSBP: *\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+					[ -n "$cur_sbp_rl" ] && [ "$cur_sbp_rl" != "$SBP" ] && at "AT+EDSBP=$SBP" 10 >/dev/null || true
+				fi
+				ifdown "$CELL_IFACE" >/dev/null 2>&1 || true
+				ql_datacall --data_call_deact 1 >/dev/null 2>&1 || true
+				at "AT+COPS=2" 15 >/dev/null
+				at "AT+CFUN=0" 20 >/dev/null
+				CFUN_OK=0
+				for _cf in 1 2 3 4 5 6; do
+					if at "AT+CFUN?" 5 | grep -Eq '^\+CFUN: *0([^0-9]|$)'; then
+						CFUN_OK=1
+						break
+					fi
+					[ "$_cf" = "3" ] && at "AT+CFUN=0" 15 >/dev/null
+					sleep 1
+				done
+				rm -rf "$RUN_DIR/native"
+				killall -9 mipc_wan_cli 2>/dev/null || true
+				APPLY_RC=0
+				"$N41_BIN" apply-rf-off "$PROFILE" "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || APPLY_RC=$?
+				[ "$APPLY_RC" = "0" ] && { log "apply-rf-off succeeded after clean MD1 reload"; break; }
+				break
+			else
+				break
+			fi
+		done
 
-	if [ "$APPLY_RC" != "0" ]; then
-		APPLY_FALLBACK=1
-		FAIL_CODE="$(hexdump -e '1/4 "%d"' "$RUN_DIR/native/failure_code.bin" 2>/dev/null || true)"
-		log "ERROR: n41_native_runner fallback (rc=$APPLY_RC fail_code=${FAIL_CODE:-unknown}); restoring stock radio without retry loop"
-		printf 'boot=%s state=apply_fail arch=CA232_FULLBAND apply_rc=%s fail_code=%s carrier=%s ts=%s\n' \
-			"$BOOT_ID" "$APPLY_RC" "${FAIL_CODE:-unknown}" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
-		at "AT+EMETACFG=0" 8 >/dev/null || true
-		at "AT+CFUN=1" 20 >/dev/null || true
-		[ "$SIM_PRESENT" = "1" ] && wait_sim 25 || true
-	else
-		at "AT+CFUN=1" 20 >/dev/null
-		[ "$SIM_PRESENT" = "1" ] && wait_sim 25 || true
-		at "AT+COPS=2" 15 >/dev/null
-		at 'AT+ECASW=1' 5 >/dev/null
-		at 'AT+ECAINFO=1' 5 >/dev/null
-		if ! at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 10 | grep -q "OK"; then
-			at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 10 >/dev/null || true
+		if [ "$APPLY_RC" != "0" ]; then
+			APPLY_FALLBACK=1
+			rm -f "$STATE_ROOT/current"
+			FAIL_CODE="$(hexdump -e '1/4 "%d"' "$RUN_DIR/native/failure_code.bin" 2>/dev/null || true)"
+			log "ERROR: n41_native_runner fallback (rc=$APPLY_RC fail_code=${FAIL_CODE:-unknown}); restoring stock radio without retry loop"
+			printf 'boot=%s state=apply_fail arch=CA232_FULLBAND apply_rc=%s fail_code=%s carrier=%s ts=%s\n' \
+				"$BOOT_ID" "$APPLY_RC" "${FAIL_CODE:-unknown}" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
+			at "AT+EMETACFG=0" 8 >/dev/null || true
+			at "AT+CFUN=1" 20 >/dev/null || true
+			[ "$SIM_PRESENT" = "1" ] && wait_sim 25 || true
+		else
+			at "AT+CFUN=1" 20 >/dev/null
+			[ "$SIM_PRESENT" = "1" ] && wait_sim 25 || true
+			at "AT+COPS=2" 15 >/dev/null
+			at 'AT+ECASW=1' 5 >/dev/null
+			at 'AT+ECAINFO=1' 5 >/dev/null
+			if ! at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 10 | grep -q "OK"; then
+				at "AT+EPBSEH=\"00000002\",\"00000080\",\"$TARGET_LTE_EPBSEH\",\"$TARGET_NR_EPBSEH\"" 10 >/dev/null || true
+			fi
+			at "AT+ERAT=3,0" 8 >/dev/null
+			"$N41_BIN" refresh-ca "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || log "refresh-ca warning"
+			at "AT+ERAT=$SAVED_ERAT" 8 >/dev/null
+			at "AT+ESBP=1,1533,1,1" 8 >/dev/null
+			VERIFY_RC=0
+			"$N41_BIN" verify-normal "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || VERIFY_RC=$?
+			"$N41_BIN" release-lifetime "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || true
+			MD_PROF="$(tr -d '\000\r\n ' <"$RUN_DIR/native/md_profile" 2>/dev/null || echo "auto")"
+			printf 'boot=%s state=applied arch=CA232_FULLBAND ver=2.6.11 profile=%s verify_rc=%s carrier=%s ts=%s\n' \
+				"$BOOT_ID" "$MD_PROF" "$VERIFY_RC" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
+			log "Successfully injected FullBand + PA100 + CA-232 + SRS 2T4R/1T4R + MML1 into MD800 ($MD_PROF, verify_rc=$VERIFY_RC)"
 		fi
-		at "AT+ERAT=3,0" 8 >/dev/null
-		"$N41_BIN" refresh-ca "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || log "refresh-ca warning"
-		at "AT+ERAT=$SAVED_ERAT" 8 >/dev/null
-		at "AT+ESBP=1,1533,1,1" 8 >/dev/null
-		VERIFY_RC=0
-		"$N41_BIN" verify-normal "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || VERIFY_RC=$?
-		"$N41_BIN" release-lifetime "$RUN_DIR/native" >>/tmp/n41_runner_last.log 2>&1 || true
-		MD_PROF="$(tr -d '\000\r\n ' <"$RUN_DIR/native/md_profile" 2>/dev/null || echo "auto")"
-		printf 'boot=%s state=applied arch=CA232_FULLBAND ver=2.6.11 profile=%s verify_rc=%s carrier=%s ts=%s\n' \
-			"$BOOT_ID" "$MD_PROF" "$VERIFY_RC" "$CARRIER" "$(date '+%Y-%m-%d_%H:%M:%S')" > "$STATUS_FILE"
-		log "Successfully injected FullBand + PA100 + CA-232 + SRS 2T4R/1T4R + MML1 into MD800 ($MD_PROF, verify_rc=$VERIFY_RC)"
 	fi
 fi
 
-# Re-register and bring up modem5g
+# Re-register and bring up modem5g if needed
 if [ "$SIM_PRESENT" = "1" ]; then
 	[ -n "$APN" ] && mipc_wan_cli --apn_ia_set "$APN" >/dev/null 2>&1 || true
-	at "AT+COPS=0" 15 >/dev/null
-	for _r in $(seq 1 15); do
-		if at "AT+C5GREG?" 4 | grep -Eq '^\+C5GREG: *[0-9]+, *(1|5)(,|$)' || \
-		   at "AT+CEREG?" 4 | grep -Eq '^\+CEREG: *[0-9]+, *(1|5)(,|$)'; then
-			break
-		fi
-		sleep 2
-	done
+	if [ "$NEED_REREG" = "1" ]; then
+		at "AT+COPS=0" 15 >/dev/null
+		for _r in $(seq 1 15); do
+			if at "AT+C5GREG?" 4 | grep -Eq '^\+C5GREG: *[0-9]+, *(1|5)(,|$)' || \
+			   at "AT+CEREG?" 4 | grep -Eq '^\+CEREG: *[0-9]+, *(1|5)(,|$)'; then
+				break
+			fi
+			sleep 2
+		done
+	fi
 fi
 
 mkdir -p "$STATE_ROOT/$BOOT_ID"
@@ -486,5 +529,5 @@ for _old_d in "$STATE_ROOT"/*; do
 	rm -rf "$_old_d" 2>/dev/null || true
 done
 cleanup_locks
-ifup "$CELL_IFACE" >/dev/null 2>&1 || true
+[ "$NEED_REREG" = "1" ] && ifup "$CELL_IFACE" >/dev/null 2>&1 || true
 exit 0

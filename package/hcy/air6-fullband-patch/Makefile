@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=air6-fullband-patch
 PKG_VERSION:=2.6.11
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Air6 FullBand Port (Angrtoy/air6eg v2.6.11)

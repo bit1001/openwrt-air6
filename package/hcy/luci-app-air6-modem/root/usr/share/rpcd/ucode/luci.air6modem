@@ -180,7 +180,11 @@ function status() {
 		filter(cached.carriers || [], c => c.role == 'PCC')[0] || {};
 	let pcc_meas = filter(cached.measurements || [], m => m.role == 'PCC' && (is_nr_rat ? m.rat == 'NR' : true))[0] ||
 		filter(cached.measurements || [], m => m.role == 'PCC')[0] || {};
-	let rssi_val = cached.RSSI ?? serving_cell.rssi ?? pcc_meas.rssi_dbm;
+	let meas_rssi = (pcc_meas.rssi_dbm != null && +pcc_meas.rssi_dbm > -113 && +pcc_meas.rssi_dbm < 0) ? pcc_meas.rssi_dbm : null;
+	let cell_rssi = serving_cell.rssi;
+	if (is_nr_rat && cell_rssi != null && +cell_rssi <= -113 && cached.RSRP != null && +cached.RSRP > -110)
+		cell_rssi = null;
+	let rssi_val = meas_rssi ?? cached.RSSI ?? cell_rssi ?? pcc_meas.rssi_dbm;
 	let rssi_str = rssi_val != null ? '' + rssi_val : '';
 	let active_bands = [];
 	for (let c in (cached.carriers || [])) {

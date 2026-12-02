@@ -19,8 +19,8 @@ while :; do
 		band="$(air6-modem-at AT+AIR6BAND? 2>/dev/null)"
 		case "$band" in
 			*TARGET=EU25*)
-				logger -t air6-simslot "restoring EU25 band mask"
-				air6-modem-at 'AT+EPBSEH="00000002","00000080","080800D5000007A0","080800D5000001A000007000"' >/dev/null 2>&1
+				logger -t air6-simslot "restoring calibrated FullBand mask"
+				air6-modem-at 'AT+EPBSEH="00000002","00000080","0800008500000300","080000850000010000007000"' >/dev/null 2>&1
 				;;
 		esac
 		sleep 5
