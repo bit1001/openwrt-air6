@@ -26,7 +26,8 @@ start_service() {
 	# which fails with ENOENT if it is missing.
 	mkdir -p /var/run/hostapd
 	chmod 770 /var/run/hostapd
-	if [ ! -S /var/run/hostapd/global ]; then
+	if [ ! -S /var/run/hostapd/global ] || ! kill -0 "$(cat /var/run/hostapd/hostapd-global.pid 2>/dev/null)" 2>/dev/null; then
+		rm -f /var/run/hostapd/*
 		/usr/sbin/hostapd -B -P /var/run/hostapd/hostapd-global.pid \
 			-g /var/run/hostapd/global </dev/null >/tmp/hostapd-global.log 2>&1 1000>&-
 	fi
@@ -42,6 +43,6 @@ start_service() {
 stop_service() {
 	[ -f /var/run/hostapd/hostapd-global.pid ] &&
 		{ read pid < /var/run/hostapd/hostapd-global.pid; kill "$pid" 2>/dev/null; }
-	rm -f /var/run/hostapd/global
+	rm -f /var/run/hostapd/*
 	return 0
 }

@@ -136,12 +136,6 @@ _mt_dbdc_heal_uci_device() {
 		dirty=1
 	fi
 
-	cur_qos="$(uci -q get "wireless.$dev.qos_enable" || true)"
-	if [ "$cur_qos" != "1" ]; then
-		uci -q set "wireless.$dev.qos_enable=1"
-		dirty=1
-	fi
-
 	cur_phy="$(uci -q get "wireless.$dev.phy" || true)"
 	if [ -n "$cur_phy" ]; then
 		uci -q delete "wireless.$dev.phy" || true
