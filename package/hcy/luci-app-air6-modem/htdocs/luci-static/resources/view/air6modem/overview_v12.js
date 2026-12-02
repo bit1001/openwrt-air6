@@ -36,6 +36,7 @@ let NR_FULL = [];
 let lastSample = null;
 let trafficDevice = null;
 let currentBand = '';
+let activeBandSet = { LTE: {}, NR: {} };
 
 function netValue(n, key) {
 	let a = n?.[key];
@@ -154,11 +155,11 @@ function gateway(network) {
 }
 
 function formatBandBw(data) {
-	let b = data?.band || '';
+	let b = currentBand || data?.band || '';
 	let dl = data?.dl_bw_mhz, ul = data?.ul_bw_mhz;
 	if (!b && !dl) return '-';
 	if (dl && ul && dl !== ul) return `${b} · DL ${dl} / UL ${ul} MHz`;
-	if (dl) return `${b} · ${dl} MHz`;
+	if (dl) return b ? `${b} · ${dl} MHz` : `${dl} MHz`;
 	return b;
 }
 
@@ -183,24 +184,11 @@ function formatSsbPath(data) {
 }
 
 function regText(val) {
-	const map = {
-		'registered': _('已注册（本地）'),
-		'registered (home)': _('已注册（本地）'),
-		'roaming': _('已注册（漫游）'),
-		'registered (roaming)': _('已注册（漫游）'),
-		'searching': _('正在搜网…'),
-		'denied': _('注册被拒'),
-		'registration denied': _('注册被拒'),
-		'not registered': _('未注册')
-	};
-	return map[String(val || '')] || regText(val);
+	return common.registrationText(val);
 }
 
 function radioStateText(val) {
-	let s = String(val || '').toUpperCase();
-	if (s.indexOf('STATE_ON') >= 0 || s === 'ONLINE') return _('射频已开启');
-	if (s.indexOf('STATE_OFF') >= 0 || s === 'OFFLINE') return _('射频已关闭');
-	return radioStateText(val);
+	return common.radioText(val);
 }
 
 function formatFullband(fb) {
@@ -218,14 +206,12 @@ function pill(kind, band, on, extended) {
 }
 
 function bandGroup(kind, full, factory) {
-	let cur = currentBand;
-	let curKind = String(cur).startsWith('n') || String(cur).startsWith('N') ? 'NR' : (String(cur).startsWith('B') ? 'LTE' : '');
 	return E('div', { 'class': 'a6-pill-group' }, [
 		E('span', { 'class': 'a6-pill-label' }, kind),
 		E('div', { 'class': 'a6-pills' }, full.map(b => {
 			let ext = factory.indexOf(b) < 0;
 			let on = factory.includes(b);
-			let isCur = curKind === kind && String(cur).toUpperCase().replace(/^B|^N/, '') == String(b);
+			let isCur = !!activeBandSet[kind]?.[String(b)];
 			let node = pill(kind, b, on, ext);
 			if (isCur) node.classList.add('a6-pill-cur');
 			return node;
@@ -309,14 +295,29 @@ function applyStatus(data) {
 	let rsrp = signalOf(data, 'RSRP') || (m ? m[1] : '');
 	updateRing(rsrp);
 
-	currentBand = data.band || '';
+	activeBandSet = { LTE: {}, NR: {} };
+	let carrierBands = [];
+	for (let c of (data.carriers || [])) {
+		if ((c.role === 'PCC' || c.active === true) && c.band) {
+			let k = c.rat === 'NR' ? 'NR' : 'LTE';
+			activeBandSet[k][String(c.band)] = true;
+			let lbl = (c.rat === 'NR' ? 'n' : 'B') + c.band;
+			if (!carrierBands.includes(lbl)) carrierBands.push(lbl);
+		}
+	}
+	let bandLabel = data.band || carrierBands.join(' + ');
+	for (let tok of String(bandLabel).split(/[\s+/]+/)) {
+		let bm = tok.match(/^([nNbB])(\d+)$/);
+		if (bm) activeBandSet[bm[1].toLowerCase() === 'n' ? 'NR' : 'LTE'][bm[2]] = true;
+	}
+	currentBand = bandLabel;
 	let regLabel = regText(data.registration);
 	if (data.plmn) regLabel += ` · PLMN ${data.plmn}`;
 
 	setText('a6-op', common.operatorName(data.operator) || data.operator || common.operatorName(data.plmn) || _('未注册'));
 	setBadge('a6-rat', data.rat);
 	setText('a6-reg', regLabel);
-	setText('a6-band-badge', data.band || '--');
+	setText('a6-band-badge', bandLabel || '--');
 	let bwBadge = document.getElementById('a6-bw-badge');
 	if (bwBadge) {
 		bwBadge.textContent = data.dl_bw_mhz ? `${data.dl_bw_mhz} MHz` : '';
@@ -429,16 +430,17 @@ return view.extend({
   font-size:.76rem;font-weight:600;border:1px solid color-mix(in srgb,currentColor 16%,transparent);
   color:color-mix(in srgb,currentColor 45%,transparent);cursor:default}
 .a6-pill-on{background:linear-gradient(135deg,#2f7cf6,#3b82f6);border-color:transparent;color:#fff}
-.a6-pill-cur{box-shadow:0 0 0 2px #41d1a7}
+.a6-pill-cur{box-shadow:0 0 0 2px var(--surface-raised,var(--background-color-high,#fff)),0 0 0 4px #10b981}
 .a6-pill-ext{border-style:dashed}
 `),
 
-			/* 应用内导航：让五个页面看起来是同一个应用 */
-			E('style', {}, '.a6-tabs{display:flex;gap:.3rem;flex-wrap:wrap;margin:.1rem 0 1rem;padding:.3rem;border-radius:.85rem;' +
-				'background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 10%,transparent);width:fit-content}' +
-				'.a6-tab{padding:.38rem .85rem;border-radius:.6rem;font-size:.84rem;font-weight:600;color:inherit;opacity:.62;text-decoration:none}' +
-				'.a6-tab:hover{opacity:1;background:color-mix(in srgb,currentColor 9%,transparent)}' +
-				'.a6-tab-on{opacity:1;color:#fff;background:#2f7cf6}'),
+			/* 应用内导航：让五个页面看起来是同一个应用（适配 Argon 顶栏半高背景层） */
+			E('style', {}, '.a6-page{width:100%}' +
+				'.a6-tabs{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;width:100%;margin:0 0 1rem;padding:.42rem .55rem;border-radius:.85rem;' +
+				'background:var(--surface-raised,var(--background-color-high,#fff));border:1px solid var(--border-color,color-mix(in srgb,currentColor 12%,transparent));box-shadow:0 4px 12px rgba(15,23,42,.06)}' +
+				'.a6-tab{padding:.42rem .95rem;border-radius:.6rem;font-size:.86rem;font-weight:600;color:var(--text-strong,inherit);opacity:.78;text-decoration:none;transition:background-color .15s,opacity .15s}' +
+				'.a6-tab:hover{opacity:1;color:var(--text-strong,inherit);background:var(--surface-inset,color-mix(in srgb,currentColor 8%,transparent));text-decoration:none}' +
+				'.a6-tab-on,.a6-tab-on:hover{opacity:1;color:#fff!important;background:#2f7cf6!important}'),
 			E('style', {}, '.a6-logo{display:none!important}' +
 				'.a6-badge-5g{background:#2f7cf6!important;color:#fff!important}' +
 				'.a6-badge-lte{background:color-mix(in srgb,currentColor 10%,transparent)!important;color:inherit!important}' +

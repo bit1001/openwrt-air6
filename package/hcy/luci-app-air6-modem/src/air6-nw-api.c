@@ -159,7 +159,15 @@ int main(int argc,char **argv) {
  if(!orr)fixedstr("OPERATOR",o.long_eons,sizeof(o.long_eons));
  textnum("TAC",r.tac);textnum("CELLID",r.cid);
  unsigned band=!br?(r.radio_tech==18?b.nr_band:b.lte_band):0;
- if(band){char s[20];snprintf(s,sizeof(s),"%s%u",r.radio_tech==18?"n":"B",band);S("BAND",s);}
+ int band_is_nr=(r.radio_tech==18);
+ if(!band&&!car){
+  if((r.radio_tech==18||r.radio_tech==19)&&ca.nr_pcc_num&&ca.nr_pcc_ca_info.pcc_band){
+   band=ca.nr_pcc_ca_info.pcc_band;band_is_nr=1;
+  }else if(ca.lte_pcc_num&&ca.lte_pcc_ca_info.pcc_band){
+   band=ca.lte_pcc_ca_info.pcc_band;band_is_nr=0;
+  }
+ }
+ if(band){char s[20];snprintf(s,sizeof(s),"%s%u",band_is_nr?"n":"B",band);S("BAND",s);}
  ql_nw_get_band_mode_info_t bands={.get_band_option=0};
  int bands_result=ql_nw_get_band_mode(&bands);
  if(!bands_result){

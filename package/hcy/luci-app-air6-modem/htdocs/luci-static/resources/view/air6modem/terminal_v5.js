@@ -81,15 +81,14 @@ return view.extend({
 			common.style(),
 			E('style', {}, TERM_CSS),
 
-			E('div', { 'class': 'a6-head' }, [
-				E('h2', { 'class': 'a6-title' }, [ _('AT 调试') ])
-			]),
-			/* 应用内导航：让五个页面看起来是同一个应用 */
-			E('style', {}, '.a6-tabs{display:flex;gap:.3rem;flex-wrap:wrap;margin:.1rem 0 1rem;padding:.3rem;border-radius:.85rem;' +
-				'background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 10%,transparent);width:fit-content}' +
-				'.a6-tab{padding:.38rem .85rem;border-radius:.6rem;font-size:.84rem;font-weight:600;color:inherit;opacity:.62;text-decoration:none}' +
-				'.a6-tab:hover{opacity:1;background:color-mix(in srgb,currentColor 9%,transparent)}' +
-				'.a6-tab-on{opacity:1;color:#fff;background:#2f7cf6}'),
+			/* 应用内导航：让五个页面看起来是同一个应用（适配 Argon 顶栏半高背景层） */
+			E('style', {}, '.a6-page{width:100%}' +
+				'.a6-tabs{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;width:100%;margin:0 0 1rem;padding:.42rem .55rem;border-radius:.85rem;' +
+				'background:var(--surface-raised,var(--background-color-high,#fff));border:1px solid var(--border-color,color-mix(in srgb,currentColor 12%,transparent));box-shadow:0 4px 12px rgba(15,23,42,.06)}' +
+				'.a6-tab{padding:.42rem .95rem;border-radius:.6rem;font-size:.86rem;font-weight:600;color:var(--text-strong,inherit);opacity:.78;text-decoration:none;transition:background-color .15s,opacity .15s}' +
+				'.a6-tab:hover{opacity:1;color:var(--text-strong,inherit);background:var(--surface-inset,color-mix(in srgb,currentColor 8%,transparent));text-decoration:none}' +
+				'.a6-tab-on,.a6-tab-on:hover{opacity:1;color:#fff!important;background:#2f7cf6!important}' +
+				'.a6-head h2.a6-title{padding:0;background:transparent;box-shadow:none;border-radius:0}'),
 			E('style', {}, '.a6-logo{display:none!important}' +
 				'.a6-badge-5g{background:#2f7cf6!important;color:#fff!important}' +
 				'.a6-badge-lte{background:color-mix(in srgb,currentColor 10%,transparent)!important;color:inherit!important}' +
@@ -107,6 +106,9 @@ return view.extend({
 					return E('a', { 'class': 'a6-tab' + (it[0] == 'terminal' ? ' a6-tab-on' : ''), href: path.join('/') }, it[1]);
 				}));
 			})(),
+			E('div', { 'class': 'a6-head' }, [
+				E('h2', { 'class': 'a6-title' }, [ _('AT 调试') ])
+			]),
 
 			E('div', { 'class': 'a6-warn' }, [
 				E('span', {}, '⚠'),

@@ -7,10 +7,18 @@
  * 颜色一律用 currentColor 派生，跟随 LuCI 主题的深浅色自动适配。 */
 
 const CSS_LAYOUT = `
-.a6-page{max-width:1180px;margin:0 auto;padding-bottom:4rem}
+.a6-page{width:100%;max-width:1180px;margin:0 auto;padding-bottom:4rem}
 .a6-page,.a6-page *{box-sizing:border-box}
-.a6-head{display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;justify-content:space-between;margin:1.2rem 0 .9rem}
-.a6-title{display:flex;align-items:center;gap:.7rem;font-size:1.35rem;font-weight:700;margin:0}
+.a6-tabs{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;width:100%;margin:0 0 1rem;padding:.42rem .55rem;border-radius:.85rem;
+  background:var(--surface-raised,var(--background-color-high,#fff));
+  border:1px solid var(--border-color,color-mix(in srgb,currentColor 12%,transparent));
+  box-shadow:0 4px 12px rgba(15,23,42,.06)}
+.a6-tab{padding:.42rem .95rem;border-radius:.6rem;font-size:.86rem;font-weight:600;
+  color:var(--text-strong,inherit);opacity:.78;text-decoration:none;transition:background-color .15s,opacity .15s}
+.a6-tab:hover{opacity:1;color:var(--text-strong,inherit);background:var(--surface-inset,color-mix(in srgb,currentColor 8%,transparent));text-decoration:none}
+.a6-tab-on,.a6-tab-on:hover{opacity:1;color:#fff!important;background:#2f7cf6!important}
+.a6-head{display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;justify-content:space-between;margin:.85rem 0 .9rem}
+.a6-head h2.a6-title,.a6-title{display:flex;align-items:center;gap:.7rem;font-size:1.3rem;font-weight:700;margin:0;padding:0;background:transparent;box-shadow:none;border-radius:0}
 .a6-title .a6-logo{width:2rem;height:2rem;border-radius:.7rem;display:grid;place-items:center;font-size:1rem;
   background:linear-gradient(135deg,#2f7cf6,#41d1a7);color:#fff;box-shadow:0 6px 18px rgba(47,124,246,.35)}
 .a6-live{display:inline-flex;align-items:center;gap:.45rem;font-size:.82rem;opacity:.75}

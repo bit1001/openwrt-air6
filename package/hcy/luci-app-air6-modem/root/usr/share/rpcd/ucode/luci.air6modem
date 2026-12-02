@@ -175,10 +175,24 @@ function status() {
 			error: 'Waiting for the modem status collector' };
 
 	let serving_cell = filter(cached.cells || [], c => c.role == 'serving')[0] || {};
-	let pcc = filter(cached.carriers || [], c => c.role == 'PCC')[0] || {};
-	let pcc_meas = filter(cached.measurements || [], m => m.role == 'PCC')[0] || {};
+	let is_nr_rat = index(cached.RAT || '', 'NR') == 0;
+	let pcc = filter(cached.carriers || [], c => c.role == 'PCC' && (is_nr_rat ? c.rat == 'NR' : true))[0] ||
+		filter(cached.carriers || [], c => c.role == 'PCC')[0] || {};
+	let pcc_meas = filter(cached.measurements || [], m => m.role == 'PCC' && (is_nr_rat ? m.rat == 'NR' : true))[0] ||
+		filter(cached.measurements || [], m => m.role == 'PCC')[0] || {};
 	let rssi_val = cached.RSSI ?? serving_cell.rssi ?? pcc_meas.rssi_dbm;
 	let rssi_str = rssi_val != null ? '' + rssi_val : '';
+	let active_bands = [];
+	for (let c in (cached.carriers || [])) {
+		if ((c.role == 'PCC' || c.active === true) && c.band) {
+			let lbl = (c.rat == 'NR' ? 'n' : 'B') + c.band;
+			if (index(active_bands, lbl) < 0)
+				push(active_bands, lbl);
+		}
+	}
+	let band_str = length(active_bands) ? join(' + ', active_bands) : (cached.BAND || '');
+	if (!length(band_str) && serving_cell.band)
+		band_str = (serving_cell.rat == 'NR' ? 'n' : 'B') + serving_cell.band;
 
 	return {
 		available: true,
@@ -205,7 +219,7 @@ function status() {
 		rssi: rssi_str,
 		radio: cached.RADIO || '',
 		temperature: cached.TEMP || '',
-		band: cached.BAND || '',
+		band: band_str,
 		dl_bw_mhz: pcc.dl_bandwidth_mhz,
 		ul_bw_mhz: pcc.ul_bandwidth_mhz,
 		dl_mimo: pcc.dl_mimo,
