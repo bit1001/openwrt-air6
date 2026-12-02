@@ -67,12 +67,13 @@ Index: hostapd-2022-07-29-b704dc72/src/drivers/driver_nl80211.c
 ===================================================================
 --- hostapd-2022-07-29-b704dc72.orig/src/drivers/driver_nl80211.c
 +++ hostapd-2022-07-29-b704dc72/src/drivers/driver_nl80211.c
-@@ -4646,6 +4646,10 @@ static int wpa_driver_nl80211_set_ap(voi
+@@ -4646,6 +4646,11 @@ static int wpa_driver_nl80211_set_ap(voi
  			    params->proberesp))
  			goto fail;
  	}
 +
-+	if (nla_put_u8(msg, NL80211_ATTR_DOT11VMBSSID, params->dot11vmbssid))
++	if (params->dot11vmbssid &&
++	    nla_put_u8(msg, NL80211_ATTR_DOT11VMBSSID, params->dot11vmbssid))
 +		goto fail;
 +
  	switch (params->hide_ssid) {
@@ -86,7 +87,7 @@ Index: hostapd-2022-07-29-b704dc72/src/drivers/nl80211_copy.h
  	NL80211_ATTR_EHT_CAPABILITY,
  
  	/* add attributes here, update the policy in nl80211.c */
-+	NL80211_ATTR_DOT11VMBSSID = NL80211_ATTR_MBSSID_ELEMS + 20,
++	NL80211_ATTR_DOT11VMBSSID = NL80211_ATTR_MBSSID_ELEMS + 120,
  
  	__NL80211_ATTR_AFTER_LAST,
  	NUM_NL80211_ATTR = __NL80211_ATTR_AFTER_LAST,
