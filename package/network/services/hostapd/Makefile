@@ -47,9 +47,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 TARGET_CFLAGS += -I$(TOPDIR)/vendor-include/mtk_nl80211_inc_618
 TARGET_CFLAGS += -I$(PKG_BUILD_DIR)/wpa_supplicant -I$(PKG_BUILD_DIR)/src -I$(PKG_BUILD_DIR)/src/common
-ifeq ($(CONFIG_MTK_WIFI7_CFG80211_SUPPORT),y)
 TARGET_CFLAGS += -DRT_CFG80211_SUPPORT
-endif
 
 LOCAL_TYPE=$(strip \
 		$(if $(findstring wpad,$(BUILD_VARIANT)),wpad, \

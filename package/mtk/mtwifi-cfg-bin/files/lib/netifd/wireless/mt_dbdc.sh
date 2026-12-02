@@ -102,12 +102,16 @@ _mt_dbdc_apcli_prefix() {
 	esac
 }
 
-# LuCI's mac80211 form can unset `band` / `channel` (or write `channel=auto` / `phy=phy*`)
-# when editing an `mt_dbdc` radio, which causes the vendor `/usr/sbin/mtwifi` daemon to
-# fail `up` with DEVICE_UP_FAILED. Auto-heal mandatory radio options in UCI before `up`.
+# LuCI's mac80211 form omits default options (`ieee80211w=1` on sae-mixed, `wmm=1`,
+# `bss_index`) and can unset `band` / `channel` (or write `channel=auto` / `phy=phy*`).
+# Because vendor `/usr/sbin/mtwifi` treats omitted `ieee80211w` as `PMFMFPC=0` in `.dat`
+# while still emitting `ieee80211w=1` in `hostapd.conf`, WPA3-SAE clients associate
+# without MFPC and get immediately kicked with reason=20 (INVALID_AKMP / "wrong password").
+# Auto-heal both radio and VAP UCI options before `/usr/sbin/mtwifi up`.
 _mt_dbdc_heal_uci_device() {
 	local dev="$1" mif="$2"
-	local hw_band def_ch def_ht cur_band cur_ch cur_ht cur_phy dirty=0
+	local hw_band def_ch def_ht cur_band cur_ch cur_ht cur_phy cur_qos dirty=0
+	local sec sdev enc pmf wmm bidx idx=0
 
 	case "$mif:$dev" in
 	rai:*|*:MT*_2) hw_band="5g"; def_ch="36"; def_ht="EHT160" ;;
@@ -118,18 +122,12 @@ _mt_dbdc_heal_uci_device() {
 	cur_band="$(uci -q get "wireless.$dev.band" || true)"
 	case "$cur_band" in
 	2g|5g|6g) ;;
-	*)
-		uci -q set "wireless.$dev.band=$hw_band"
-		dirty=1
-		;;
+	*) uci -q set "wireless.$dev.band=$hw_band"; cur_band="$hw_band"; dirty=1 ;;
 	esac
 
 	cur_ch="$(uci -q get "wireless.$dev.channel" || true)"
 	case "$cur_ch" in
-	''|auto|0|*[!0-9]*)
-		uci -q set "wireless.$dev.channel=$def_ch"
-		dirty=1
-		;;
+	''|auto|0|*[!0-9]*) uci -q set "wireless.$dev.channel=$def_ch"; dirty=1 ;;
 	esac
 
 	cur_ht="$(uci -q get "wireless.$dev.htmode" || true)"
@@ -138,11 +136,69 @@ _mt_dbdc_heal_uci_device() {
 		dirty=1
 	fi
 
+	cur_qos="$(uci -q get "wireless.$dev.qos_enable" || true)"
+	if [ "$cur_qos" != "1" ]; then
+		uci -q set "wireless.$dev.qos_enable=1"
+		dirty=1
+	fi
+
 	cur_phy="$(uci -q get "wireless.$dev.phy" || true)"
 	if [ -n "$cur_phy" ]; then
 		uci -q delete "wireless.$dev.phy" || true
 		dirty=1
 	fi
+
+	for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+		sdev="$(uci -q get "wireless.$sec.device" || true)"
+		[ "$sdev" = "$dev" ] || continue
+
+		bidx="$(uci -q get "wireless.$sec.bss_index" || true)"
+		if [ -z "$bidx" ]; then
+			uci -q set "wireless.$sec.bss_index=$idx"
+			dirty=1
+		fi
+		idx=$((idx + 1))
+
+		wmm="$(uci -q get "wireless.$sec.wmm" || true)"
+		if [ -z "$wmm" ]; then
+			uci -q set "wireless.$sec.wmm=1"
+			dirty=1
+		fi
+
+		enc="$(uci -q get "wireless.$sec.encryption" || echo none)"
+		pmf="$(uci -q get "wireless.$sec.ieee80211w" || true)"
+		if [ "$cur_band" = "6g" ]; then
+			if [ "$pmf" != "2" ]; then
+				uci -q set "wireless.$sec.ieee80211w=2"
+				dirty=1
+			fi
+		else
+			case "$enc" in
+			sae*|owe*)
+				case "$enc" in
+				sae-mixed*)
+					if [ "$pmf" != "1" ] && [ "$pmf" != "2" ]; then
+						uci -q set "wireless.$sec.ieee80211w=1"
+						dirty=1
+					fi
+					;;
+				*)
+					if [ "$pmf" != "2" ]; then
+						uci -q set "wireless.$sec.ieee80211w=2"
+						dirty=1
+					fi
+					;;
+				esac
+				;;
+			*)
+				if [ -z "$pmf" ]; then
+					uci -q set "wireless.$sec.ieee80211w=0"
+					dirty=1
+				fi
+				;;
+			esac
+		fi
+	done
 
 	[ "$dirty" = "1" ] && uci -q commit wireless || true
 }
