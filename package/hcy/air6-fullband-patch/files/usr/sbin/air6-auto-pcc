@@ -1,0 +1,668 @@
+#!/usr/bin/env ucode
+// ==============================================================================
+// Air6 Multi-Band Smart Auto-PCC Selector (3GPP NR FR1 + LTE Shannon Estimator)
+// Evaluates serving PCC against:
+//   1. Live NR neighbor cells (snap.cells)
+//   2. Network-configured NR SCCs (snap.carriers)
+//   3. Stationary CPE rolling 30-min carrier memory (/tmp/air6-arfcn-seen.json)
+// Steers PCC via ARFCN-only lock (AT+EMMCHLCK=1,11,0,<arfcn>) while keeping all
+// EPBSEH bands open for SCC Carrier Aggregation, with automatic weak-signal
+// release and 30-min backoff for nighttime base-station energy-saving shutdowns.
+// ==============================================================================
+'use strict';
+
+import { popen, readfile, writefile, stat, unlink } from 'fs';
+import { cursor } from 'uci';
+
+const STATUS_JSON   = '/tmp/air6-modem-status.json';
+const BW_CACHE_JSON = '/tmp/air6-arfcn-bw.json';
+const SEEN_JSON     = '/tmp/air6-arfcn-seen.json';
+const STATE_JSON    = '/tmp/air6-auto-pcc.json';
+const UI_LOCK_STATE = '/etc/modem5g-lock.state';
+const CONTROL_ACT   = '/tmp/air6-modem-control.active';
+const SEEN_TTL_SEC  = 1800;
+const FAIL_BACKOFF  = 1800;
+
+const NR_BAND_CATALOG = [
+	{ band: 79, fmin: 4400.0, fmax: 5000.0, duplex: 'TDD', bw: 100, mimo: 2.8 },
+	{ band: 78, fmin: 3300.0, fmax: 3800.0, duplex: 'TDD', bw: 100, mimo: 2.8 },
+	{ band: 77, fmin: 3300.0, fmax: 4200.0, duplex: 'TDD', bw: 100, mimo: 2.8 },
+	{ band: 41, fmin: 2496.0, fmax: 2690.0, duplex: 'TDD', bw: 100, mimo: 2.8 },
+	{ band: 40, fmin: 2300.0, fmax: 2400.0, duplex: 'TDD', bw: 60,  mimo: 2.6 },
+	{ band: 38, fmin: 2570.0, fmax: 2620.0, duplex: 'TDD', bw: 40,  mimo: 2.6 },
+	{ band: 1,  fmin: 2110.0, fmax: 2170.0, duplex: 'FDD', bw: 40,  mimo: 2.4 },
+	{ band: 3,  fmin: 1805.0, fmax: 1880.0, duplex: 'FDD', bw: 30,  mimo: 2.4 },
+	{ band: 7,  fmin: 2620.0, fmax: 2690.0, duplex: 'FDD', bw: 30,  mimo: 2.4 },
+	{ band: 66, fmin: 2110.0, fmax: 2200.0, duplex: 'FDD', bw: 30,  mimo: 2.4 },
+	{ band: 2,  fmin: 1930.0, fmax: 1990.0, duplex: 'FDD', bw: 25,  mimo: 2.2 },
+	{ band: 25, fmin: 1930.0, fmax: 1995.0, duplex: 'FDD', bw: 25,  mimo: 2.2 },
+	{ band: 28, fmin: 758.0,  fmax: 803.0,  duplex: 'FDD', bw: 30,  mimo: 1.25 },
+	{ band: 5,  fmin: 869.0,  fmax: 894.0,  duplex: 'FDD', bw: 20,  mimo: 1.25 },
+	{ band: 8,  fmin: 925.0,  fmax: 960.0,  duplex: 'FDD', bw: 15,  mimo: 1.25 },
+	{ band: 20, fmin: 791.0,  fmax: 821.0,  duplex: 'FDD', bw: 15,  mimo: 1.25 },
+	{ band: 12, fmin: 729.0,  fmax: 746.0,  duplex: 'FDD', bw: 10,  mimo: 1.2 },
+	{ band: 71, fmin: 617.0,  fmax: 652.0,  duplex: 'FDD', bw: 15,  mimo: 1.2 }
+];
+
+function clamp(v, lo, hi) {
+	return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function read_json(path, fallback) {
+	try {
+		let raw = readfile(path);
+		if (!raw) return fallback;
+		let j = json(raw);
+		return (j != null && type(j) == 'object') ? j : fallback;
+	} catch (e) {
+		return fallback;
+	}
+}
+
+function write_json_atomic(path, obj) {
+	let tmp = path + '.tmp';
+	if (writefile(tmp, sprintf('%J\n', obj)) != null) {
+		let p = popen(`/bin/mv -f '${tmp}' '${path}' 2>/dev/null`, 'r');
+		p?.close?.();
+	}
+}
+
+function run_cmd(cmd) {
+	let p = popen(cmd + ' 2>&1', 'r');
+	let out = p?.read?.('all') || '';
+	let rc = p?.close?.() || 0;
+	return { out: trim(replace(out, /\r/g, '')), rc: rc };
+}
+
+function syslog(msg) {
+	let safe = replace('' + msg, "'", "'\\''");
+	run_cmd(`/usr/bin/logger -t air6-auto-pcc '${safe}'`);
+}
+
+function uptime_sec() {
+	let raw = readfile('/proc/uptime') || '0';
+	return +(split(trim(raw), /[ \t]+/)[0] || 0);
+}
+
+function decode_band_mask(mask_hex, max_band) {
+	let set = {};
+	if (type(mask_hex) != 'string' || !length(mask_hex))
+		return null;
+	let chunks = int(length(mask_hex) / 8);
+	let count = 0;
+	for (let i = 0; i < chunks; i++) {
+		let word = hex(substr(mask_hex, i * 8, 8));
+		if (!word) continue;
+		for (let b = 0; b < 32; b++) {
+			let band = i * 32 + b + 1;
+			if (band > max_band) break;
+			if ((word & (1 << b)) != 0) {
+				set['' + band] = true;
+				count++;
+			}
+		}
+	}
+	return count > 0 ? set : null;
+}
+
+function nr_arfcn_to_mhz(arfcn) {
+	let n = +arfcn;
+	if (n <= 0) return 0.0;
+	if (n < 600000)
+		return (n * 5.0) / 1000.0;
+	if (n <= 2016666)
+		return 3000.0 + ((n - 600000) * 15.0) / 1000.0;
+	return 0.0;
+}
+
+function spectral_efficiency(sinr_db) {
+	const pts = [
+		[ -10.0, 0.14 ],
+		[  -5.0, 0.39 ],
+		[   0.0, 1.00 ],
+		[   5.0, 2.06 ],
+		[  10.0, 3.46 ],
+		[  15.0, 5.03 ],
+		[  20.0, 6.66 ],
+		[  25.0, 7.60 ],
+		[  30.0, 7.80 ]
+	];
+	let s = clamp(+sinr_db, -10.0, 30.0);
+	for (let i = 0; i < length(pts) - 1; i++) {
+		let x0 = pts[i][0], y0 = pts[i][1];
+		let x1 = pts[i + 1][0], y1 = pts[i + 1][1];
+		if (s >= x0 && s <= x1)
+			return y0 + ((s - x0) / (x1 - x0)) * (y1 - y0);
+	}
+	return 7.80;
+}
+
+function resolve_nr_carrier_meta(arfcn, hint_band, bw_cache, active_nr_set) {
+	let freq = nr_arfcn_to_mhz(arfcn);
+	let matched = null;
+
+	if (hint_band) {
+		for (let item in NR_BAND_CATALOG) {
+			if (item.band == +hint_band) {
+				matched = item;
+				break;
+			}
+		}
+	}
+	if (!matched && freq > 0) {
+		if (active_nr_set) {
+			for (let item in NR_BAND_CATALOG) {
+				if (active_nr_set['' + item.band] && freq >= item.fmin && freq <= item.fmax) {
+					matched = item;
+					break;
+				}
+			}
+		}
+		if (!matched) {
+			for (let item in NR_BAND_CATALOG) {
+				if (freq >= item.fmin && freq <= item.fmax) {
+					matched = item;
+					break;
+				}
+			}
+		}
+	}
+
+	let band = matched ? matched.band : (+hint_band || 0);
+	let duplex = matched ? matched.duplex : (freq >= 2300.0 ? 'TDD' : 'FDD');
+	let mimo = matched ? matched.mimo : (freq >= 1700.0 ? 2.4 : 1.25);
+	let bw = +(bw_cache['NR:' + arfcn] || 0);
+	let bw_source = bw > 0 ? 'learned' : 'nominal';
+
+	if (bw <= 0) {
+		if (band == 41 && freq >= 2630.0)
+			bw = 60;
+		else if (matched)
+			bw = matched.bw;
+		else
+			bw = freq >= 3000.0 ? 80 : (freq >= 1700.0 ? 40 : 20);
+	}
+
+	return {
+		rat: 'NR',
+		band: band,
+		band_label: band ? ('n' + band) : 'NR',
+		freq_mhz: int(freq * 100 + 0.5) / 100.0,
+		duplex: duplex,
+		bw_mhz: bw,
+		bw_source: bw_source,
+		mimo_eff: mimo
+	};
+}
+
+function score_candidate(meta, rsrp, sinr, rsrq, source_tag) {
+	let r = (rsrp != null) ? +rsrp : -115.0;
+	let s = (sinr != null) ? +sinr : clamp((r + 105.0) * 0.65 + ((rsrq != null ? +rsrq : -12.0) + 12.0) * 0.5, -3.0, 18.0);
+	let se = spectral_efficiency(s);
+	let cov = r >= -90.0 ? 1.0 : clamp(1.0 - (-90.0 - r) * 0.035, 0.35, 1.0);
+	let dl_duty = (meta.duplex == 'TDD') ? 0.75 : 1.0;
+	let ul_duty = (meta.duplex == 'TDD') ? 0.25 : 1.0;
+	let ul_mimo = (meta.freq_mhz >= 1700.0) ? 1.4 : 1.0;
+
+	let dl_cap = meta.bw_mhz * meta.mimo_eff * dl_duty * se * cov;
+	let ul_cap = meta.bw_mhz * ul_mimo * ul_duty * (se > 5.5 ? 5.5 : se) * cov;
+	let score = int((0.80 * dl_cap + 0.20 * ul_cap) * 10 + 0.5) / 10.0;
+
+	return {
+		arfcn: meta.arfcn,
+		pci: meta.pci,
+		rat: meta.rat,
+		band: meta.band,
+		band_label: meta.band_label,
+		freq_mhz: meta.freq_mhz,
+		duplex: meta.duplex,
+		bw_mhz: meta.bw_mhz,
+		bw_source: meta.bw_source,
+		source: source_tag || 'cell',
+		rsrp: r,
+		sinr: int(s * 10 + 0.5) / 10.0,
+		score: score
+	};
+}
+
+function load_config() {
+	let c = cursor();
+	let en = c.get('air6_fullband', 'main', 'auto_fast_pcc');
+	return {
+		enabled: (en == null || en == '1' || en == 'true'),
+		min_rsrp: +(c.get('air6_fullband', 'main', 'auto_pcc_min_rsrp') || -95),
+		min_sinr: +(c.get('air6_fullband', 'main', 'auto_pcc_min_sinr') || 3),
+		rel_rsrp: +(c.get('air6_fullband', 'main', 'auto_pcc_release_rsrp') || -104),
+		gain_pct: +(c.get('air6_fullband', 'main', 'auto_pcc_gain_pct') || 45),
+		cooldown: +(c.get('air6_fullband', 'main', 'auto_pcc_cooldown') || 180)
+	};
+}
+
+function manual_cell_lock_active() {
+	let raw = readfile(UI_LOCK_STATE) || '';
+	return match(raw, /(^|\n)MODE=cell(\n|$)/) != null &&
+	       match(raw, /(^|\n)STATUS=verified(\n|$)/) != null;
+}
+
+function query_emmchlck() {
+	let r = run_cmd("/usr/bin/timeout 5 /usr/bin/modem5g-at 'AT+EMMCHLCK?'");
+	if (r.rc != 0 && !length(r.out))
+		return null;
+	for (let line in split(r.out, '\n')) {
+		let m = match(trim(line), /^\+EMMCHLCK:[ \t]*(.*)$/);
+		if (!m) continue;
+		let p = split(m[1], ',');
+		return {
+			locked: (+trim(p[0] || '0') == 1),
+			act: length(p[1] || '') ? +trim(p[1]) : null,
+			band: length(p[2] || '') ? +trim(p[2]) : null,
+			arfcn: length(p[3] || '') ? +trim(p[3]) : null,
+			pci: length(p[4] || '') ? +trim(p[4]) : null
+		};
+	}
+	return null;
+}
+
+function apply_arfcn_lock(target_arfcn) {
+	writefile(CONTROL_ACT, sprintf('PID=auto-pcc\nTARGET=%d\n', target_arfcn));
+	let r1 = run_cmd(`/usr/bin/timeout 6 /usr/bin/modem5g-at 'AT+EMMCHLCK=1,11,0,${target_arfcn}'`);
+	if (index(r1.out, 'OK') < 0) {
+		unlink(CONTROL_ACT);
+		return false;
+	}
+
+	run_cmd("/usr/bin/timeout 10 /usr/bin/modem5g-at 'AT+COPS=2'");
+	run_cmd("/usr/bin/timeout 10 /usr/bin/modem5g-at 'AT+COPS=0'");
+
+	let camped = false;
+	for (let i = 0; i < 8; i++) {
+		run_cmd('/bin/sleep 2');
+		let reg = run_cmd("/usr/bin/timeout 5 /usr/bin/modem5g-at 'AT+C5GREG?'");
+		if (!match(reg.out, /\+C5GREG:[ \t]*[0-9]+,[ \t]*(1|5)([^0-9]|$)/))
+			continue;
+		let ec = run_cmd("/usr/bin/timeout 5 /usr/bin/modem5g-at 'AT+ECELL'");
+		for (let ln in split(ec.out, '\n')) {
+			if (index(ln, '+ECELL:') < 0) continue;
+			let f = split(trim(ln), ',');
+			if (length(f) >= 16 && trim(f[15]) == ('' + target_arfcn))
+				camped = true;
+		}
+		if (camped)
+			break;
+	}
+
+	if (!camped) {
+		run_cmd("/usr/bin/timeout 6 /usr/bin/modem5g-at 'AT+EMMCHLCK=0'");
+		run_cmd("/usr/bin/timeout 10 /usr/bin/modem5g-at 'AT+COPS=0'");
+		run_cmd('/sbin/ifdown modem5g >/dev/null 2>&1; /bin/sleep 3; /sbin/ifup modem5g >/dev/null 2>&1');
+		unlink(CONTROL_ACT);
+		return false;
+	}
+
+	// Refresh PDU session cleanly after camping on the new PCC
+	run_cmd('/sbin/ifdown modem5g >/dev/null 2>&1');
+	run_cmd('/bin/sleep 3');
+	run_cmd('/sbin/ifup modem5g >/dev/null 2>&1');
+	for (let w = 0; w < 12; w++) {
+		run_cmd('/bin/sleep 2');
+		let net = run_cmd('/bin/ubus call network.interface.modem5g status');
+		if (index(net.out, '"up": true') >= 0)
+			break;
+	}
+	unlink(CONTROL_ACT);
+
+	run_cmd('/usr/bin/timeout 10 /usr/bin/air6-nw-api >/tmp/air6-modem-status.pcc.tmp 2>/dev/null && /bin/mv -f /tmp/air6-modem-status.pcc.tmp /tmp/air6-modem-status.json');
+	return true;
+}
+
+function release_arfcn_lock(reason) {
+	run_cmd("/usr/bin/timeout 6 /usr/bin/modem5g-at 'AT+EMMCHLCK=0'");
+	syslog(`Released Auto-PCC frequency lock (${reason})`);
+}
+
+function evaluate(snap, bw_cache, seen_cache, state, now_up) {
+	let active_nr_set = decode_band_mask(snap?.band_lock?.nr_mask || '', 128);
+	let imsi = snap?.IMSI || '';
+	if (seen_cache._imsi && imsi && seen_cache._imsi != imsi) {
+		seen_cache = { _imsi: imsi, items: {} };
+	}
+	seen_cache._imsi = imsi;
+	seen_cache.items = seen_cache.items || {};
+
+	// 1. Learn exact carrier bandwidths whenever PCC or SCC reports dl_bandwidth_mhz
+	let cache_dirty = false;
+	let carrier_hint = {};
+	for (let c in (snap.carriers || [])) {
+		if (c.rat == 'NR' && c.arfcn) {
+			carrier_hint['' + c.arfcn] = c;
+			if (c.dl_bandwidth_mhz && +c.dl_bandwidth_mhz > 0) {
+				let k = 'NR:' + c.arfcn;
+				if (bw_cache[k] != +c.dl_bandwidth_mhz) {
+					bw_cache[k] = +c.dl_bandwidth_mhz;
+					cache_dirty = true;
+				}
+			}
+		}
+	}
+	if (cache_dirty)
+		write_json_atomic(BW_CACHE_JSON, bw_cache);
+
+	// 2. Group live NR cells by ARFCN (strongest PCI per ARFCN) & update rolling 30m seen_cache
+	let by_arfcn = {};
+	let serving_cell = null;
+	let seen_dirty = false;
+	for (let cell in (snap.cells || [])) {
+		if (cell.role == 'serving')
+			serving_cell = cell;
+		if (cell.rat != 'NR' || !cell.arfcn || cell.rsrp == null)
+			continue;
+		let key = '' + cell.arfcn;
+		let prev = by_arfcn[key];
+		if (!prev || +cell.rsrp > +prev.rsrp)
+			by_arfcn[key] = {
+				arfcn: +cell.arfcn,
+				pci: cell.pci,
+				band: cell.band,
+				rsrp: +cell.rsrp,
+				sinr: cell.sinr,
+				rsrq: cell.rsrq,
+				source: cell.role == 'serving' ? 'serving' : 'neighbor'
+			};
+	}
+
+	for (let key, entry in by_arfcn) {
+		seen_cache.items[key] = {
+			arfcn: entry.arfcn,
+			pci: entry.pci,
+			band: entry.band || carrier_hint[key]?.band || null,
+			rsrp: entry.rsrp,
+			sinr: entry.sinr,
+			rsrq: entry.rsrq,
+			ts_up: now_up
+		};
+		seen_dirty = true;
+	}
+
+	// 3. Ingest configured NR SCCs (even when 3GPP s-Measure suppresses inter-freq neighbor cells)
+	for (let c in (snap.carriers || [])) {
+		if (c.rat != 'NR' || c.role != 'SCC' || !c.arfcn)
+			continue;
+		let key = '' + c.arfcn;
+		if (by_arfcn[key])
+			continue;
+		let rem = seen_cache.items[key];
+		let rsrp_est = (rem && now_up >= rem.ts_up && (now_up - rem.ts_up) <= SEEN_TTL_SEC)
+			? rem.rsrp
+			: clamp((serving_cell?.rsrp ?? -85) - 4, -90, -72);
+		let sinr_est = (rem && rem.sinr != null && (now_up - rem.ts_up) <= SEEN_TTL_SEC)
+			? rem.sinr
+			: 14.0;
+		by_arfcn[key] = {
+			arfcn: +c.arfcn,
+			pci: c.pci,
+			band: c.band,
+			rsrp: rsrp_est,
+			sinr: sinr_est,
+			rsrq: -11,
+			source: 'scc'
+		};
+	}
+
+	// 4. Ingest recent stationary-CPE seen carriers (handles gNB idle push to lonely n28/n8/n5 under s-Measure)
+	let backoff = state.backoff || {};
+	for (let key, rem in seen_cache.items) {
+		if (now_up < rem.ts_up || (now_up - rem.ts_up) > SEEN_TTL_SEC) {
+			delete seen_cache.items[key];
+			seen_dirty = true;
+			continue;
+		}
+		if (by_arfcn[key])
+			continue;
+		if (backoff[key] && now_up < backoff[key])
+			continue;
+		by_arfcn[key] = {
+			arfcn: +rem.arfcn,
+			pci: rem.pci,
+			band: rem.band,
+			rsrp: rem.rsrp,
+			sinr: rem.sinr,
+			rsrq: rem.rsrq,
+			source: 'recent_memory'
+		};
+	}
+
+	if (seen_dirty)
+		write_json_atomic(SEEN_JSON, seen_cache);
+
+	let candidates = [];
+	for (let key, cell in by_arfcn) {
+		if (backoff[key] && now_up < backoff[key])
+			continue;
+		let ch = carrier_hint[key] || {};
+		let meta = resolve_nr_carrier_meta(+cell.arfcn, cell.band || ch.band, bw_cache, active_nr_set);
+		meta.arfcn = +cell.arfcn;
+		meta.pci = cell.pci;
+		if (active_nr_set && meta.band && !active_nr_set['' + meta.band])
+			continue;
+		push(candidates, score_candidate(meta, cell.rsrp, cell.sinr, cell.rsrq, cell.source));
+	}
+	sort(candidates, (a, b) => (b.score > a.score ? 1 : (b.score < a.score ? -1 : 0)));
+
+	// 5. Score current serving PCC
+	let pcc = filter(snap.carriers || [], c => c.role == 'PCC')[0] || {};
+	let cur = null;
+	if ((pcc.rat == 'NR' || index(snap.RAT || '', 'NR') == 0) && (pcc.arfcn || serving_cell?.arfcn)) {
+		let cur_arfcn = +(pcc.arfcn || serving_cell.arfcn);
+		let meta = resolve_nr_carrier_meta(cur_arfcn, pcc.band || serving_cell?.band, bw_cache, active_nr_set);
+		if (pcc.dl_bandwidth_mhz && +pcc.dl_bandwidth_mhz > 0) {
+			meta.bw_mhz = +pcc.dl_bandwidth_mhz;
+			meta.bw_source = 'serving';
+		}
+		meta.arfcn = cur_arfcn;
+		meta.pci = pcc.pci ?? serving_cell?.pci;
+		let cur_rsrp = serving_cell?.rsrp ?? (snap.RSRP != null ? +snap.RSRP : -100);
+		let cur_sinr = serving_cell?.sinr ?? (snap.SINR != null ? +snap.SINR : 5);
+		cur = score_candidate(meta, cur_rsrp, cur_sinr, serving_cell?.rsrq, 'serving');
+	} else if (serving_cell || snap.RAT == 'LTE') {
+		let lte_bw = +(pcc.dl_bandwidth_mhz || 20);
+		let lte_rsrp = serving_cell?.rsrp ?? (snap.RSRP != null ? +snap.RSRP : -100);
+		let lte_sinr = serving_cell?.sinr ?? (snap.SINR != null ? +snap.SINR : 5);
+		let se = spectral_efficiency(lte_sinr);
+		cur = {
+			arfcn: +(pcc.arfcn || serving_cell?.arfcn || 0),
+			pci: pcc.pci ?? serving_cell?.pci,
+			rat: 'LTE',
+			band: +(pcc.band || serving_cell?.band || 0),
+			band_label: (pcc.band || serving_cell?.band) ? ('B' + (pcc.band || serving_cell?.band)) : 'LTE',
+			bw_mhz: lte_bw,
+			source: 'serving',
+			rsrp: +lte_rsrp,
+			sinr: +lte_sinr,
+			score: int((lte_bw * 1.6 * se * 0.85) * 10 + 0.5) / 10.0
+		};
+	}
+
+	return { current: cur, candidates: candidates };
+}
+
+let mode = ARGV[0] || 'status';
+let cfg = load_config();
+let state = read_json(STATE_JSON, {
+	active_lock: false,
+	locked_arfcn: null,
+	locked_band: null,
+	streak_arfcn: null,
+	streak_count: 0,
+	weak_count: 0,
+	last_switch_up: 0,
+	backoff: {},
+	last_reason: 'idle'
+});
+state.backoff = state.backoff || {};
+let bw_cache = read_json(BW_CACHE_JSON, {});
+let seen_cache = read_json(SEEN_JSON, { _imsi: '', items: {} });
+let snap = read_json(STATUS_JSON, {});
+let now_up = uptime_sec();
+
+if (mode == 'release') {
+	release_arfcn_lock('manual release');
+	state.active_lock = false;
+	state.locked_arfcn = null;
+	state.locked_band = null;
+	state.streak_count = 0;
+	state.weak_count = 0;
+	state.last_reason = 'released';
+	write_json_atomic(STATE_JSON, state);
+	print(sprintf('%J\n', state));
+	exit(0);
+}
+
+let eval_res = evaluate(snap, bw_cache, seen_cache, state, now_up);
+
+if (mode == 'status') {
+	print(sprintf('%J\n', {
+		config: cfg,
+		state: state,
+		current_pcc: eval_res.current,
+		candidates: eval_res.candidates
+	}));
+	exit(0);
+}
+
+if (stat(CONTROL_ACT) || stat('/tmp/air6-nr-worker.lock') || stat('/tmp/air6-ui-band.lock')) {
+	exit(0);
+}
+
+if (!cfg.enabled) {
+	if (state.active_lock) {
+		release_arfcn_lock('auto_fast_pcc disabled in UCI');
+		state.active_lock = false;
+		state.locked_arfcn = null;
+		state.locked_band = null;
+		state.last_reason = 'disabled';
+		write_json_atomic(STATE_JSON, state);
+	}
+	exit(0);
+}
+
+if (manual_cell_lock_active()) {
+	state.active_lock = false;
+	state.locked_arfcn = null;
+	state.locked_band = null;
+	state.last_reason = 'manual_cell_lock_respected';
+	write_json_atomic(STATE_JSON, state);
+	exit(0);
+}
+
+if (snap.REGISTERED != 'YES' || !eval_res.current) {
+	exit(0);
+}
+
+let cur = eval_res.current;
+
+if (state.active_lock && state.locked_arfcn) {
+	if (cur.arfcn == state.locked_arfcn && (cur.rsrp <= cfg.rel_rsrp || cur.sinr <= -3.0)) {
+		state.weak_count = (state.weak_count || 0) + 1;
+		if (state.weak_count >= 3) {
+			release_arfcn_lock(`locked ${cur.band_label} ARFCN ${cur.arfcn} weak (RSRP=${cur.rsrp} dBm SINR=${cur.sinr} dB)`);
+			state.backoff['' + cur.arfcn] = now_up + 300;
+			state.active_lock = false;
+			state.locked_arfcn = null;
+			state.locked_band = null;
+			state.weak_count = 0;
+			state.last_switch_up = now_up;
+			state.last_reason = 'weak_signal_fallback';
+			write_json_atomic(STATE_JSON, state);
+			exit(0);
+		}
+	} else {
+		state.weak_count = 0;
+	}
+}
+
+let best = null;
+for (let c in eval_res.candidates) {
+	if (c.rsrp >= cfg.min_rsrp && c.sinr >= cfg.min_sinr) {
+		best = c;
+		break;
+	}
+}
+
+if (!best || best.arfcn == cur.arfcn) {
+	state.streak_arfcn = null;
+	state.streak_count = 0;
+	write_json_atomic(STATE_JSON, state);
+	exit(0);
+}
+
+let ratio_req = 1.0 + (cfg.gain_pct / 100.0);
+let score_gain_ok = (best.score >= cur.score * ratio_req) && ((best.score - cur.score) >= 80.0);
+
+if (!score_gain_ok) {
+	state.streak_arfcn = null;
+	state.streak_count = 0;
+	write_json_atomic(STATE_JSON, state);
+	exit(0);
+}
+
+let hw_lck = query_emmchlck();
+if (hw_lck && hw_lck.locked && !state.active_lock && hw_lck.arfcn != best.arfcn) {
+	state.last_reason = `external_emmchlck_${hw_lck.arfcn}_respected`;
+	write_json_atomic(STATE_JSON, state);
+	exit(0);
+}
+
+let force_now = (mode == 'apply-now');
+if (!force_now && state.last_switch_up > 0 && now_up >= state.last_switch_up &&
+    (now_up - state.last_switch_up) < cfg.cooldown) {
+	state.last_reason = 'cooldown';
+	write_json_atomic(STATE_JSON, state);
+	exit(0);
+}
+
+if (state.streak_arfcn == best.arfcn)
+	state.streak_count = (state.streak_count || 0) + 1;
+else {
+	state.streak_arfcn = best.arfcn;
+	state.streak_count = 1;
+}
+
+if (!force_now && state.streak_count < 2) {
+	state.last_reason = `qualifying_${best.band_label}_${best.arfcn}_${state.streak_count}/2`;
+	write_json_atomic(STATE_JSON, state);
+	exit(0);
+}
+
+syslog(`Switching PCC from ${cur.band_label} (${cur.bw_mhz}MHz ARFCN ${cur.arfcn} RSRP=${cur.rsrp} score=${cur.score}) -> ${best.band_label} (${best.bw_mhz}MHz ARFCN ${best.arfcn} source=${best.source} RSRP=${best.rsrp} SINR=${best.sinr} score=${best.score})`);
+
+if (apply_arfcn_lock(best.arfcn)) {
+	state.active_lock = true;
+	state.locked_arfcn = best.arfcn;
+	state.locked_band = best.band_label;
+	state.locked_bw_mhz = best.bw_mhz;
+	state.streak_arfcn = null;
+	state.streak_count = 0;
+	state.weak_count = 0;
+	state.last_switch_up = now_up;
+	state.last_reason = `locked_${best.band_label}_${best.arfcn}`;
+	syslog(`Successfully anchored PCC on ${best.band_label} (${best.bw_mhz}MHz, ARFCN ${best.arfcn}); all SCC CA bands remain enabled`);
+} else {
+	state.backoff['' + best.arfcn] = now_up + FAIL_BACKOFF;
+	if (seen_cache.items && seen_cache.items['' + best.arfcn]) {
+		delete seen_cache.items['' + best.arfcn];
+		write_json_atomic(SEEN_JSON, seen_cache);
+	}
+	state.active_lock = false;
+	state.locked_arfcn = null;
+	state.locked_band = null;
+	state.streak_arfcn = null;
+	state.streak_count = 0;
+	state.last_switch_up = now_up;
+	state.last_reason = `switch_failed_backoff_${best.arfcn}`;
+	syslog(`WARN: Failed to anchor on ARFCN ${best.arfcn} (30m backoff set); rolled back to unlocked mode`);
+}
+
+write_json_atomic(STATE_JSON, state);
+if (force_now)
+	print(sprintf('%J\n', state));
+exit(0);

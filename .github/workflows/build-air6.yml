@@ -141,7 +141,6 @@ jobs:
           CONFIG_PACKAGE_air6-modem-manager=y
           CONFIG_PACKAGE_luci-app-air6-modem=y
           CONFIG_PACKAGE_luci-app-air6-slot=y
-          CONFIG_PACKAGE_air6-cpe-ui=y
           CONFIG_PACKAGE_air6-boot-confirm=y
           CONFIG_PACKAGE_air6-dae=y
           CONFIG_PACKAGE_kdae-panel=y
@@ -154,12 +153,12 @@ jobs:
           make defconfig
 
           echo "=== Verified Target Architecture & Key Packages ==="
-          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_KERNEL_(KALLSYMS|BPF_EVENTS|KPROBES|FTRACE|MPTCP)|^CONFIG_PACKAGE_(audio-support|alsa-lib|air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-cpe-ui|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config || true
+          grep -E '^CONFIG_TARGET_ARCH_PACKAGES=|^CONFIG_KERNEL_(KALLSYMS|BPF_EVENTS|KPROBES|FTRACE|MPTCP)|^CONFIG_PACKAGE_(audio-support|alsa-lib|air6-modem-chain-only|air6-fullband-patch|air6-modem-manager|luci-app-air6-modem|luci-app-air6-slot|air6-boot-confirm|air6-dae|kdae-panel|mtwifi-cfg-tool|kmod-mt7990-wifi|kmod-mt6990-hwnat|hostapd-openssl)=' .config || true
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
           grep -qx 'CONFIG_KERNEL_KALLSYMS=y' .config
           ! grep -qx 'CONFIG_PACKAGE_kmod-nft-fullcone=y' .config || { echo "ERROR: kmod-nft-fullcone must not be enabled!" >&2; exit 1; }
           ! grep -qE '^CONFIG_PACKAGE_kmod-(udptunnel4|udptunnel6|wireguard)=y' .config || { echo "ERROR: udptunnel/wireguard kmods shift struct net vs signed boot_b!" >&2; exit 1; }
-          for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-cpe-ui air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
+          for pkg in air6-modem-chain-only air6-fullband-patch air6-modem-manager luci-app-air6-modem luci-app-air6-slot air6-boot-confirm air6-dae kdae-panel mtwifi-cfg-tool kmod-mt7990-wifi kmod-mt6990-hwnat hostapd-openssl; do
             grep -qx "CONFIG_PACKAGE_${pkg}=y" .config || { echo "ERROR: ${pkg} was not enabled in .config!" >&2; exit 1; }
           done
 

@@ -133,6 +133,8 @@ function fullband_state() {
 	let st = kv.state || '';
 	let arch = kv.arch || '';
 	let ca = kv.ca || (index(arch, 'CA232') >= 0 ? '232' : '');
+	let apcc = null;
+	try { apcc = json(readfile('/tmp/air6-auto-pcc.json') || 'null'); } catch (e) {}
 	return {
 		active: index([ 'applied', 'already_active', 'upgraded' ], st) >= 0,
 		state: st,
@@ -140,7 +142,8 @@ function fullband_state() {
 		ca: ca,
 		plmn: kv.carrier || kv.plmn || '',
 		profile: kv.profile || '',
-		version: kv.ver || kv.version || ''
+		version: kv.ver || kv.version || '',
+		auto_pcc: apcc?.active_lock ? (apcc.locked_band || ('' + apcc.locked_arfcn)) : null
 	};
 }
 

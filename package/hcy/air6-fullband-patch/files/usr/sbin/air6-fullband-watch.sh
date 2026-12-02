@@ -16,13 +16,15 @@ CONTROL_ACTIVE="/tmp/air6-modem-control.active"
 log() { logger -t air6-fullband-watch "$*"; }
 
 at_quick() {
+	local out
 	if [ -x /usr/bin/timeout ]; then
-		/usr/bin/timeout "${2:-6}" /usr/bin/modem5g-at "$1" 2>/dev/null || \
-		/usr/bin/timeout "${2:-6}" /usr/bin/air6-modem-at "$1" 2>/dev/null || true
+		out="$(/usr/bin/timeout "${2:-6}" /usr/bin/modem5g-at "$1" 2>/dev/null || \
+		       /usr/bin/timeout "${2:-6}" /usr/bin/air6-modem-at "$1" 2>/dev/null || true)"
 	else
-		/usr/bin/modem5g-at "$1" 2>/dev/null || \
-		/usr/bin/air6-modem-at "$1" 2>/dev/null || true
+		out="$(/usr/bin/modem5g-at "$1" 2>/dev/null || \
+		       /usr/bin/air6-modem-at "$1" 2>/dev/null || true)"
 	fi
+	printf '%s\n' "$out" | tr -d '\r'
 }
 
 ccmni_sum() {
@@ -57,6 +59,9 @@ active_ping_ok() {
 
 is_registered() {
 	local r5 r4
+	if [ -s /tmp/air6-modem-status.state ] && grep -qx 'REGISTERED=YES' /tmp/air6-modem-status.state 2>/dev/null; then
+		return 0
+	fi
 	r5="$(at_quick 'AT+C5GREG?' 5)"
 	printf '%s\n' "$r5" | grep -Eq '\+C5GREG: *[0-9]+, *(1|5)(,|$)' && return 0
 	r4="$(at_quick 'AT+CEREG?' 5)"
@@ -98,11 +103,17 @@ while :; do
 				log "PCI/ARFCN lock timeout reached -> clearing EMMCHLCK=0 to restore registration!"
 				at_quick 'AT+EMMCHLCK=0' 6 >/dev/null
 				at_quick 'AT+COPS=0' 10 >/dev/null
+				rm -f /tmp/air6-auto-pcc.json 2>/dev/null || true
 				LOCK_FAIL_SEC=0
 			fi
 		fi
 	else
 		LOCK_FAIL_SEC=0
+	fi
+
+	# 1b. Multi-band Smart Auto-PCC capacity evaluation every 20s
+	if [ $((TICK % 2)) -eq 0 ] && [ -x /usr/sbin/air6-auto-pcc ]; then
+		/usr/sbin/air6-auto-pcc step >/dev/null 2>&1 || true
 	fi
 
 	# 2. Hot-swap SIM CIMI change detection every 30s

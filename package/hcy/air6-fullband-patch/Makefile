@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=air6-fullband-patch
 PKG_VERSION:=2.6.11
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Air6 FullBand Port (Angrtoy/air6eg v2.6.11)
@@ -61,6 +61,7 @@ define Package/air6-fullband-patch/install
 	$(INSTALL_BIN) ./files/usr/sbin/rawdata-item $(1)/usr/sbin/rawdata-item
 	$(INSTALL_BIN) ./files/usr/sbin/air6-fullband-start.sh $(1)/usr/sbin/air6-fullband-start.sh
 	$(INSTALL_BIN) ./files/usr/sbin/air6-fullband-watch.sh $(1)/usr/sbin/air6-fullband-watch.sh
+	$(INSTALL_BIN) ./files/usr/sbin/air6-auto-pcc $(1)/usr/sbin/air6-auto-pcc
 
 	$(INSTALL_DATA) ./files/usr/share/air6-fullband/NL06_001_patched $(1)/usr/share/air6-fullband/NL06_001_patched
 	$(INSTALL_DATA) ./files/usr/share/air6-fullband/NLCA_001_2cc $(1)/usr/share/air6-fullband/NLCA_001_2cc

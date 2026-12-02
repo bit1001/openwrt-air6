@@ -193,7 +193,7 @@ function radioStateText(val) {
 
 function formatFullband(fb) {
 	if (!fb || !fb.active) return _('未激活');
-	let extra = [ fb.ca ? `CA-${fb.ca}` : '', fb.profile || '', fb.plmn || '' ].filter(Boolean).join(' · ');
+	let extra = [ fb.ca ? `CA-${fb.ca}` : '', fb.profile || '', fb.plmn || '', fb.auto_pcc ? `${_('优选')} ${fb.auto_pcc}` : '' ].filter(Boolean).join(' · ');
 	return extra ? `${_('已激活')} (${extra})` : _('已激活');
 }
 
