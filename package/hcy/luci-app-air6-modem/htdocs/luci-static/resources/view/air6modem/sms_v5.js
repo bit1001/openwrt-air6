@@ -201,12 +201,12 @@ return view.extend({
 					E('label', {}, _('接收号码')),
 					E('input', { id: 'a6-sms-number', type: 'tel', placeholder: '+8613800138000' }),
 					E('label', {}, _('内容')),
-					E('textarea', { id: 'a6-sms-text', rows: 4, maxlength: 160, placeholder: _('最多 160 个 GSM/ASCII 字符') })
+					E('textarea', { id: 'a6-sms-text', rows: 4, maxlength: 160, placeholder: _('英文/数字最多 160 字，中文最多 70 字') })
 				]),
 				E('div', { 'style': 'margin-top:.8rem' }, [
 					E('button', { 'class': 'a6-btn a6-btn-primary', click: ui.createHandlerFn(this, 'handleSend') }, _('发送'))
 				]),
-				E('p', { 'class': 'a6-note' }, _('通过厂商 libqlril 的短信接口提交；中文短信暂不支持，请用 ASCII。'))
+				E('p', { 'class': 'a6-note' }, _('通过厂商 libqlril 短信接口提交，支持英文（GSM-7，≤160 字）与中文（UCS-2，≤70 字）。'))
 			])),
 
 			common.card(_('删除与短信中心'), E('div', {}, [

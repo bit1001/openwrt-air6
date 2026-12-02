@@ -388,15 +388,15 @@ const methods = {
 		let number = '' + (req.args?.number || '');
 		let body = '' + (req.args?.text || '');
 		if (!match(number, /^\+?[0-9]{3,20}$/)) return { code: 22, error: 'Invalid recipient number' };
-		if (!length(body) || length(body) > 160 || !match(body, /^[ -~]*$/))
-			return { code: 22, error: 'Use 1-160 printable GSM/ASCII characters' };
+		if (!length(body) || length(body) > 480)
+			return { code: 22, error: 'SMS text must be 1-160 ASCII or 1-70 Unicode characters' };
 		let result = capture([ SMSCLI, number, body ], 25);
 		let accepted = result.code == 0 && index(result.output, 'qlril') >= 0;
 		return {
 			output: result.output,
-			code: accepted ? 0 : 5,
+			code: accepted ? 0 : (result.code || 5),
 			success: accepted,
-			error: accepted ? null : 'Modem did not confirm SMS submission'
+			error: accepted ? null : (result.output || 'Modem did not confirm SMS submission')
 		};
 	} },
 
