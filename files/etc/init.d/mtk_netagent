@@ -10,7 +10,7 @@ start_service() {
 	procd_open_instance
 	procd_set_param command /usr/bin/mtk_netagent
 	procd_set_param watch modem_reset
-	procd_set_param respawn 20 5 100
+	procd_set_param respawn 3600 5 0
 	# forward stdout and stderr of the command to logd
 	procd_set_param stdout 1
 	procd_set_param stderr 1

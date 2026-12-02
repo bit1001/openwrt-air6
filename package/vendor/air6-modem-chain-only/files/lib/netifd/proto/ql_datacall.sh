@@ -463,6 +463,7 @@ wait_modem_stack_ready() {
     local waited=0
     local missing
     local md_boot
+    local svc_map d_name s_name
 
     while [ "$waited" -lt 60 ]; do
         missing=""
@@ -482,6 +483,30 @@ wait_modem_stack_ready() {
             rm -f /tmp/modem5g-at.failed
             echo "Official modem userspace chain ready after ${waited}s"
             return 0
+        fi
+
+        if [ "$waited" -eq 10 ] || [ "$waited" -eq 30 ]; then
+            case " $missing " in
+                *" md-ready "*) ;;
+                *)
+                    for svc_map in \
+                        "ccci_fsd:2ccci_fsd" \
+                        "ccci_mdinit:3ccci_mdinit" \
+                        "ccci_rpcd_com:3ccci_rpcd_com" \
+                        "mtk_netagent:mtk_netagent" \
+                        "scd:scd" \
+                        "ql_netd:ql_netd" \
+                        "ql_ril_service:ql_ril_service" \
+                        "atcid:atcid"; do
+                        d_name="${svc_map%%:*}"
+                        s_name="${svc_map#*:}"
+                        if ! pidof "$d_name" >/dev/null 2>&1 && [ -x "/etc/init.d/$s_name" ]; then
+                            echo "Self-healing stopped modem daemon: $d_name (/etc/init.d/$s_name start)"
+                            /etc/init.d/"$s_name" start >/dev/null 2>&1 || true
+                        fi
+                    done
+                    ;;
+            esac
         fi
 
         [ $((waited % 5)) -ne 0 ] || echo "Wait for official modem chain:$missing"

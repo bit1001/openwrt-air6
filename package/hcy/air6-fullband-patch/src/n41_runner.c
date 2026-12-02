@@ -128,9 +128,10 @@ static int probe_readonly(const char *profile_path){
   r32(uhead+48U),r16(uhead+52U),r32(uhead+56U),r16(uhead+60U),r32(uhead+64U),r16(uhead+68U),
   r16(oa_cnts+0U),r16(oa_cnts+2U),r16(oa_cnts+4U),r16(oa_cnts+6U),r16(oa_cnts+8U),r16(oa_cnts+10U));
 
- U p_oldpart=0,p_descptr=0,p_oldroute=0,p_oldpa=0;
+ U p_oldpart=0,p_descptr=0,p_oldroute=0,p_oldpa=0,p_rt20=0,p_rt24=0,p_sku=0;
  if(!readword(ADDR_PART_BAND,&p_oldpart)&&!readword(ADDR_CDF_COMMON,&p_oldroute)&&!readword(ADDR_CDF_PA,&p_oldpa)){
-  printf("PROBE PART_ROOTS: part=0x%08x cdf_common=0x%08x cdf_pa=0x%08x\n",p_oldpart,p_oldroute,p_oldpa);
+  (void)readword(ADDR_CDF_COMMON+0x20U,&p_rt20);(void)readword(ADDR_CDF_COMMON+0x24U,&p_rt24);(void)readword(ADDR_CDF_COMMON+0x28U,&p_sku);
+  printf("PROBE PART_ROOTS: part=0x%08x cdf_common=0x%08x cdf_pa=0x%08x rt20=0x%08x rt24=0x%08x sku=0x%08x\n",p_oldpart,p_oldroute,p_oldpa,p_rt20,p_rt24,p_sku);
   if(valid_ptr(p_oldpart)&&!readword(p_oldpart,&p_descptr)&&valid_ptr(p_descptr)){
    unsigned char pdesc[24],pcap[36],pca[12],pb[48];
    if(!readmem(p_descptr,pdesc,24U)){
@@ -193,7 +194,7 @@ static int apply(const char *profile_path,const char *dir){
  (void)mkdir(dir,0700);snprintf(state,sizeof(state),"%s",dir);
  {unsigned char mr[128];U mrn=0;if(!read_record("modem_restart_required",mr,sizeof(mr),&mrn)&&mrn>0)return -256;}
  TRY(boot_save());TRY(record("md_profile",g_md->name,8U));TRY(lifetime_arm());
- memset(&ac,0,sizeof(ac));ac.magic=0x3141344eU;ac.version=3U;ac.oldcookie=lifetime_old;ac.ntx=pr.ntx;
+ memset(&ac,0,sizeof(ac));ac.magic=0x3141344eU;ac.version=4U;ac.oldcookie=lifetime_old;ac.ntx=pr.ntx;
 
  memset(fail_detail,0,sizeof(fail_detail));
  if((rc=capture_sources_and_lte_nv()))goto fail;
@@ -248,7 +249,7 @@ static int upgrade_ca(const char *dir){
  TRY(read_record("accepted.bin",raw_ac,sizeof(raw_ac),&n));
  if(n==sizeof(ac)){
   memcpy(&ac,raw_ac,sizeof(ac));
-  if(ac.version==3U&&(ac.roots[39]>>16)==FULL_CA_TOTAL_NUM){
+  if(ac.version==4U&&(ac.roots[39]>>16)==FULL_CA_TOTAL_NUM){
    TRY(refresh_ca_runtime());
    printf("FullBand + CA-%u + MML1 already active in state_dir (%s); runtime recalc refreshed\n",FULL_CA_TOTAL_NUM,g_md->name);
    return 0;
@@ -262,7 +263,7 @@ static int verify(const char *dir,int mode_op){
  TRY(detect_modem_profile());
  U n;snprintf(state,sizeof(state),"%s",dir);TRY(boot_check());
  TRY(read_record("profile.bin",&pr,sizeof(pr),&n));if(n!=sizeof(pr)||pr.magic!=0x3142344eU||pr.version!=1U||pr.flags>1U||pr.ntx>MAX_TX||!pr.ntx)return -257;
- TRY(read_record("accepted.bin",&ac,sizeof(ac),&n));if(n!=sizeof(ac)||ac.magic!=0x3141344eU||ac.version!=3U||ac.ntx!=pr.ntx)return -258;
+ TRY(read_record("accepted.bin",&ac,sizeof(ac),&n));if(n!=sizeof(ac)||ac.magic!=0x3141344eU||ac.version!=4U||ac.ntx!=pr.ntx)return -258;
  for(U i=0;i<pr.ntx;i++)if(pr.tx[i].column>=20U||!ac.txidx[i]||ac.txidx[i]>=276U)return -259;
  if(!ac.txidx_n1||ac.txidx_n1>=276U||!ac.txidx_n8||ac.txidx_n8>=276U)return -259;
  for(U i=0;i<5U;i++)if(!ac.rxidx[i]||ac.rxidx[i]>=228U)return -259;

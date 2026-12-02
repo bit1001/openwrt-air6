@@ -42,7 +42,7 @@
 #define ADDR_CA_PLMN_CACHE   (g_md->ca_plmn_cache)
 
 #define MAX_TX      20U
-#define ROOT_PAIRS  26U
+#define ROOT_PAIRS  28U
 #define TRY(x) do{int z=(x);if(z)return z;}while(0)
 
 struct tx_source {U bw,rec,column;unsigned char data[452];};
@@ -66,8 +66,8 @@ static U used,ca_used,oldpart,oldroute,oldpa,newpart,newroute,newpa;
 static U ca_ro_off[1024],ca_ro_len[1024],ca_ro_cnt;
 static U oldcacnt,oldcagrpcnt,oldcaremap,oldcagrp,oldcaptrs,oldcahpue,oldcasrs,oldcafpwr;
 static U newcacnt,newcagrpcnt,newcaremap,newcagrp,newcaptrs,newcahpue,newcasrs,newcafpwr;
-static U new_sku_ptr,new_ant_root_ptr,new_cal_root_ptr,new_lte_cap_ptr,new_nr_cap_ptr;
-static U new_lte_uhead_ptr,new_nr_uhead_ptr;
+static U new_sku_ptr,new_rt20_ptr,new_rt24_ptr,new_ant_root_ptr,new_cal_root_ptr,new_lte_cap_ptr,new_nr_cap_ptr;
+static U old_rt20_ptr,old_rt24_ptr,new_lte_uhead_ptr,new_nr_uhead_ptr;
 static U olduh_ptr[3],olduh_cnt[3],newuh_ptr[3],newuh_cnt[3];
 static unsigned char lte_uhash_patch[232],nr_uhash_patch[232],uhead_patch[24],uhash_patch[696];
 static unsigned char req[2004],pdu[16000],scratch[8192],nvbuf[64000];
@@ -288,15 +288,20 @@ static void build_fe_hash(const unsigned char rows[][12],U n,unsigned char out_h
   w32(out_hash+b*4U,idx);
  }
 }
-static void sort_fe_ant(unsigned char fe[][12],unsigned char ant[][2],U n){
- unsigned char sfe[24][12],sant[24][2];
+static void sort_fe_ant(unsigned char fe[][12],unsigned char ant[][2],unsigned char rt20[][4],unsigned char rt24[][4],U n){
+ unsigned char sfe[24][12],sant[24][2],srt20[24][4],srt24[24][4];
  U oi=0;
  for(U b=0;b<29U;b++){
   for(U i=0;i<n;i++){
-   if((r16(fe[i])%29U)==b){memcpy(sfe[oi],fe[i],12U);memcpy(sant[oi],ant[i],2U);oi++;}
+   if((r16(fe[i])%29U)==b){
+    memcpy(sfe[oi],fe[i],12U);memcpy(sant[oi],ant[i],2U);
+    memcpy(srt20[oi],rt20[i],4U);memcpy(srt24[oi],rt24[i],4U);
+    oi++;
+   }
   }
  }
  memcpy(fe,sfe,n*12U);memcpy(ant,sant,n*2U);
+ memcpy(rt20,srt20,n*4U);memcpy(rt24,srt24,n*4U);
 }
 
 static int prepare_shadow(void){
@@ -611,12 +616,21 @@ static int build_sorted_usage_slice(U slice_idx,U rgns,unsigned char entries[][2
 }
 
 static int prepare_fullband_cdf_shadow(void){
- /* 1. Read live Set 8 SKU / FE / ANT / CAL roots and expand LTE (B3+B28) + NR (n1+n8) together! */
- U old_sku,old_fe_root,old_ant_root,old_cal_root;
- unsigned char sku[8],fe_root[208],ant_root[96],cal_root[40];
+ /* 1. Read live Set 8 SKU / FE / RT20 / RT24 / ANT / CAL roots and expand LTE (B3+B28) + NR (n1+n8) together! */
+ U old_sku,old_fe_root,old_rt20_s,old_rt24_s,old_ant_root,old_cal_root;
+ unsigned char sku[8],fe_root[208],rt20_s[52],rt24_s[52],ant_root[96],cal_root[40];
+ TRY(readword(ADDR_CDF_COMMON+0x20U,&old_rt20_ptr));
+ TRY(readword(ADDR_CDF_COMMON+0x24U,&old_rt24_ptr));
  TRY(readword(ADDR_CDF_COMMON+0x28U,&old_sku));
  TRY(readword(ADDR_CDF_COMMON+0x2cU,&old_cal_root));
  TRY(readword(g_md->ant_db_root_ptr,&old_ant_root));
+ if(!valid_ptr(old_rt20_ptr)||!valid_ptr(old_rt24_ptr)||!valid_ptr(old_sku))return -350;
+ TRY(readword(old_rt20_ptr,&old_rt20_s));
+ TRY(readword(old_rt24_ptr,&old_rt24_s));
+ if(!valid_ptr(old_rt20_s)||!valid_ptr(old_rt24_s))return -350;
+ TRY(readmem(old_rt20_s,rt20_s,52U));
+ TRY(readmem(old_rt24_s,rt24_s,52U));
+ if(!valid_ptr(r32(rt20_s+0x14U))||!valid_ptr(r32(rt20_s+0x18U))||!valid_ptr(r32(rt24_s+0x14U))||!valid_ptr(r32(rt24_s+0x18U)))return -350;
  TRY(readmem(old_sku,sku,8U));old_fe_root=r32(sku);
  TRY(readmem(old_fe_root,fe_root,208U));
  TRY(readmem(old_ant_root,ant_root,96U));
@@ -624,61 +638,87 @@ static int prepare_fullband_cdf_shadow(void){
  if(r32(fe_root+40U)!=7U||r32(fe_root+48U)!=19U||r32(ant_root+32U)!=7U||r32(ant_root+40U)!=19U)return -350;
  if(r16(cal_root+0U)!=7U||r16(cal_root+4U)!=4U||r16(cal_root+20U)!=11U||r16(cal_root+24U)!=12U)return -351;
 
- unsigned char lte_fe[24][12],lte_ant[24][2],nr_fe[24][12],nr_ant[24][2],orig_lte_fe[7][12],orig_lte_ant[7][2];
+ unsigned char lte_fe[24][12],lte_ant[24][2],lte_rt20[24][4],lte_rt24[24][4];
+ unsigned char nr_fe[24][12],nr_ant[24][2],nr_rt20[24][4],nr_rt24[24][4];
+ unsigned char orig_lte_fe[7][12],orig_lte_ant[7][2],orig_lte_rt20[7][4],orig_lte_rt24[7][4];
  TRY(readmem(r32(fe_root+44U),lte_fe[0],7U*12U));
  TRY(readmem(r32(ant_root+36U),lte_ant[0],7U*2U));
+ TRY(readmem(r32(rt20_s+0x14U),lte_rt20[0],7U*4U));
+ TRY(readmem(r32(rt24_s+0x14U),lte_rt24[0],7U*4U));
  TRY(readmem(r32(fe_root+52U),nr_fe[0],19U*12U));
  TRY(readmem(r32(ant_root+44U),nr_ant[0],19U*2U));
+ TRY(readmem(r32(rt20_s+0x18U),nr_rt20[0],19U*4U));
+ TRY(readmem(r32(rt24_s+0x18U),nr_rt24[0],19U*4U));
+ for(U i=0;i<7U;i++)if(!valid_ptr(r32(lte_rt20[i]))||!valid_ptr(r32(lte_rt24[i])))return -350;
+ for(U i=0;i<19U;i++)if(!valid_ptr(r32(nr_rt20[i]))||!valid_ptr(r32(nr_rt24[i])))return -350;
  memcpy(orig_lte_fe,lte_fe,sizeof(orig_lte_fe));
  memcpy(orig_lte_ant,lte_ant,sizeof(orig_lte_ant));
+ memcpy(orig_lte_rt20,lte_rt20,sizeof(orig_lte_rt20));
+ memcpy(orig_lte_rt24,lte_rt24,sizeof(orig_lte_rt24));
 
- /* Expand LTE FE + ANT: 7 -> 10 (+2 B3 from NR n3 tx_fe==5 -> tx_fe=3, +1 B28 from NR n28) */
+ /* Expand LTE FE + ANT + RT20/24: 7 -> 10 (+2 B3 from NR n3 tx_fe==5 -> tx_fe=3, +1 B28 from NR n28) */
  U nlte=7U,b3_added=0U,b28_added=0U;
  for(U i=0;i<19U;i++){
   U b=r16(nr_fe[i]),tx_fe=r16(nr_fe[i]+4U);
   if(b==3U&&tx_fe==5U){
    memcpy(lte_fe[nlte],nr_fe[i],12U);w16(lte_fe[nlte]+4U,3U);
-   memcpy(lte_ant[nlte],nr_ant[i],2U);nlte++;b3_added++;
+   memcpy(lte_ant[nlte],nr_ant[i],2U);
+   memcpy(lte_rt20[nlte],nr_rt20[i],4U);memcpy(lte_rt24[nlte],nr_rt24[i],4U);
+   nlte++;b3_added++;
   }else if(b==28U){
    memcpy(lte_fe[nlte],nr_fe[i],12U);
-   memcpy(lte_ant[nlte],nr_ant[i],2U);nlte++;b28_added++;
+   memcpy(lte_ant[nlte],nr_ant[i],2U);
+   memcpy(lte_rt20[nlte],nr_rt20[i],4U);memcpy(lte_rt24[nlte],nr_rt24[i],4U);
+   nlte++;b28_added++;
   }
  }
  if(b3_added!=2U||b28_added!=1U||nlte!=10U)return -352;
- sort_fe_ant(lte_fe,lte_ant,10U);
+ sort_fe_ant(lte_fe,lte_ant,lte_rt20,lte_rt24,10U);
 
- /* Expand NR FE + ANT: 19 -> 22 (+2 n1 from LTE B1, +1 n8 from LTE B8) */
+ /* Expand NR FE + ANT + RT20/24: 19 -> 22 (+2 n1 from LTE B1, +1 n8 from LTE B8) */
  U nnr=19U,n1_added=0U,n8_added=0U;
  unsigned char n1_ant0[2]={0},n1_ant1[2]={0},n8_ant0[2]={0};
  for(U i=0;i<7U;i++){
   U b=r16(orig_lte_fe[i]);
   if(b==1U){
    memcpy(nr_fe[nnr],orig_lte_fe[i],12U);memcpy(nr_ant[nnr],orig_lte_ant[i],2U);
+   memcpy(nr_rt20[nnr],orig_lte_rt20[i],4U);memcpy(nr_rt24[nnr],orig_lte_rt24[i],4U);
    if(!n1_added)memcpy(n1_ant0,orig_lte_ant[i],2U);else memcpy(n1_ant1,orig_lte_ant[i],2U);
    nnr++;n1_added++;
   }else if(b==8U){
    memcpy(nr_fe[nnr],orig_lte_fe[i],12U);memcpy(nr_ant[nnr],orig_lte_ant[i],2U);
+   memcpy(nr_rt20[nnr],orig_lte_rt20[i],4U);memcpy(nr_rt24[nnr],orig_lte_rt24[i],4U);
    memcpy(n8_ant0,orig_lte_ant[i],2U);
    nnr++;n8_added++;
   }
  }
  if(n1_added!=2U||n8_added!=1U||nnr!=22U)return -353;
- sort_fe_ant(nr_fe,nr_ant,22U);
+ sort_fe_ant(nr_fe,nr_ant,nr_rt20,nr_rt24,22U);
 
- unsigned char lte_fe_hash[116],nr_fe_hash[116];
+ unsigned char lte_fe_hash[116],nr_fe_hash[116],rt20_w[4],rt24_w[4];
  build_fe_hash(lte_fe,10U,lte_fe_hash);
  build_fe_hash(nr_fe,22U,nr_fe_hash);
  U lte_fe_a=ca_add(lte_fe,10U*12U),lte_ant_a=ca_add(lte_ant,10U*2U),lte_hash_a=ca_add(lte_fe_hash,116U);
  U nr_fe_a=ca_add(nr_fe,22U*12U),nr_ant_a=ca_add(nr_ant,22U*2U),nr_hash_a=ca_add(nr_fe_hash,116U);
+ U lte_rt20_a=ca_add(lte_rt20,10U*4U),lte_rt24_a=ca_add(lte_rt24,10U*4U);
+ U nr_rt20_a=ca_add(nr_rt20,22U*4U),nr_rt24_a=ca_add(nr_rt24,22U*4U);
+ if(!lte_fe_a||!lte_ant_a||!lte_hash_a||!nr_fe_a||!nr_ant_a||!nr_hash_a||!lte_rt20_a||!lte_rt24_a||!nr_rt20_a||!nr_rt24_a)return -354;
  w32(fe_root+40U,10U);w32(fe_root+44U,lte_fe_a);w32(fe_root+148U,lte_hash_a);
  w32(fe_root+48U,22U);w32(fe_root+52U,nr_fe_a);w32(fe_root+156U,nr_hash_a);
  w32(ant_root+32U,10U);w32(ant_root+36U,lte_ant_a);
  w32(ant_root+40U,22U);w32(ant_root+44U,nr_ant_a);
- U fe_root_a=ca_add(fe_root,208U);
+ w32(rt20_s+0x14U,lte_rt20_a);w32(rt20_s+0x18U,nr_rt20_a);
+ w32(rt24_s+0x14U,lte_rt24_a);w32(rt24_s+0x18U,nr_rt24_a);
+ U fe_root_a=ca_add(fe_root,208U),rt20_s_a=ca_add(rt20_s,52U),rt24_s_a=ca_add(rt24_s,52U);
+ if(!fe_root_a||!rt20_s_a||!rt24_s_a)return -354;
  w32(sku,fe_root_a);
+ w32(rt20_w,rt20_s_a);
+ w32(rt24_w,rt24_s_a);
  new_sku_ptr=ca_add(sku,8U);
+ new_rt20_ptr=ca_add(rt20_w,4U);
+ new_rt24_ptr=ca_add(rt24_w,4U);
  new_ant_root_ptr=ca_add(ant_root,96U);
- if(!new_sku_ptr||!new_ant_root_ptr)return -354;
+ if(!new_sku_ptr||!new_rt20_ptr||!new_rt24_ptr||!new_ant_root_ptr)return -354;
 
  /* 2. Unified cal_root (LTE rx 7->10, tx 4->6; NR rx 11->14, tx 12->14) */
  unsigned char lte_rx_p[40]={0},lte_tx_p[24]={0},nr_rx_p[56]={0},nr_tx_p[56]={0},cd[8];
@@ -1040,6 +1080,8 @@ static void record_roots_in_ac(void){
  ac.roots[idx++]=g_md->usage_head+56U;    ac.roots[idx++]=newuh_ptr[1];
  ac.roots[idx++]=g_md->usage_head+60U;    ac.roots[idx++]=newuh_cnt[1];
  ac.roots[idx++]=g_md->oa_tbl+0x2a17cU;   ac.roots[idx++]=35U;
+ ac.roots[idx++]=ADDR_CDF_COMMON+0x20U;   ac.roots[idx++]=new_rt20_ptr;
+ ac.roots[idx++]=ADDR_CDF_COMMON+0x24U;   ac.roots[idx++]=new_rt24_ptr;
 }
 
 static int stage_oa_fcomp_tpc_rfic(void){
@@ -1204,12 +1246,13 @@ static int stage_oa_fcomp_tpc_rfic(void){
 }
 
 static int publish(void){
- U p,r,pa,cc,cg_cnt,cr,cg,cp,ch,cs,cf,recalc;
+ U p,r,pa,r20,r24,cc,cg_cnt,cr,cg,cp,ch,cs,cf,recalc;
  TRY(readword(ADDR_PART_BAND,&p));TRY(readword(ADDR_CDF_COMMON,&r));TRY(readword(ADDR_CDF_PA,&pa));
+ TRY(readword(ADDR_CDF_COMMON+0x20U,&r20));TRY(readword(ADDR_CDF_COMMON+0x24U,&r24));
  TRY(readword(ADDR_CA_COUNT,&cc));TRY(readword(ADDR_CA_GRP_COUNT,&cg_cnt));
  TRY(readword(ADDR_CA_REMAP,&cr));TRY(readword(ADDR_CA_GROUPS,&cg));TRY(readword(ADDR_CA_PTRS,&cp));
  TRY(readword(ADDR_CA_HPUE,&ch));TRY(readword(ADDR_CA_SRS,&cs));TRY(readword(ADDR_CA_FPOWER,&cf));
- if(p!=oldpart||r!=oldroute||pa!=oldpa||cc!=oldcacnt||cg_cnt!=oldcagrpcnt||cr!=oldcaremap||cg!=oldcagrp||cp!=oldcaptrs||ch!=oldcahpue||cs!=oldcasrs||cf!=oldcafpwr)return -219;
+ if(p!=oldpart||r!=oldroute||pa!=oldpa||r20!=old_rt20_ptr||r24!=old_rt24_ptr||cc!=oldcacnt||cg_cnt!=oldcagrpcnt||cr!=oldcaremap||cg!=oldcagrp||cp!=oldcaptrs||ch!=oldcahpue||cs!=oldcasrs||cf!=oldcafpwr)return -219;
  TRY(readmem(N41_BASE,scratch,used));if(!zero(scratch,used))return -218;
  TRY(check_range_zero(CA_MML1_BASE,ca_used));
 
@@ -1244,6 +1287,8 @@ static int publish(void){
  TRY(writeword(ADDR_PART_BAND,newpart));
  TRY(writeword(ADDR_CDF_COMMON,newroute));
  TRY(writeword(ADDR_CDF_PA,newpa));
+ TRY(writeword(ADDR_CDF_COMMON+0x20U,new_rt20_ptr));
+ TRY(writeword(ADDR_CDF_COMMON+0x24U,new_rt24_ptr));
  TRY(writeword(ADDR_CDF_COMMON+0x28U,new_sku_ptr));
  TRY(writeword(ADDR_CDF_COMMON+0x2cU,new_cal_root_ptr));
  TRY(writeword(g_md->ant_db_root_ptr,new_ant_root_ptr));
