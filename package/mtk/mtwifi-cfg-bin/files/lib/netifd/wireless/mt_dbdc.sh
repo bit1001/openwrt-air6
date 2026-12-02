@@ -211,7 +211,8 @@ drv_mt_dbdc_setup() {
 	# Bring the radio (and its main VAP) up. A non-zero return means the
 	# radio genuinely failed; let netifd mark the device down. The service
 	# re-converges every configured BSS when it (re)starts.
-	if ! "$WIFI_MTK" up "$device"; then
+	# Serialize concurrent netifd per-radio setup calls to the single-threaded mtwifi daemon.
+	if ! ( exec 9>/var/lock/mt_dbdc.lock; /usr/bin/flock -w 25 9; "$WIFI_MTK" up "$device" ); then
 		echo "mt_dbdc: failed to start $device" >&2
 		wireless_setup_failed "DEVICE_UP_FAILED"
 		return 1
@@ -271,7 +272,7 @@ drv_mt_dbdc_teardown() {
 	# radio state and can be re-converged on the next setup.
 	[ -n "$device" ] || return 0
 	[ -x "$WIFI_MTK" ] || return 0
-	"$WIFI_MTK" down "$device" >/dev/null 2>&1 || true
+	( exec 9>/var/lock/mt_dbdc.lock; /usr/bin/flock -w 25 9; "$WIFI_MTK" down "$device" >/dev/null 2>&1 ) || true
 
 	return 0
 }
