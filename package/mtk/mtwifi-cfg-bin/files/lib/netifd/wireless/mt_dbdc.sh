@@ -58,16 +58,16 @@ drv_mt_dbdc_init_device_config() {
 	# (ra / rai / rax ...); band is consumed as a fallback only.
 	config_add_string main_ifname apcli_ifname
 	config_add_string country
-	config_add_int txpower
+	config_add_int txpower beacon_int map_mode qos_enable cell_density
 	config_add_boolean disabled
 }
 
 drv_mt_dbdc_init_iface_config() {
 	# bss_index is emitted per interface and is the authoritative source for
 	# the VAP number; ifname allows an explicit override.
-	config_add_string ifname
-	config_add_int bss_index
-	config_add_boolean disabled
+	config_add_string ifname ieee80211w pmf_sha256
+	config_add_int bss_index dtim_period rekey_interval mldgroup
+	config_add_boolean disabled hidden wmm isolate ieee80211r ieee80211k ieee80211v
 }
 
 drv_mt_dbdc_init_vlan_config() {
@@ -261,8 +261,21 @@ drv_mt_dbdc_setup() {
 	# Bring the radio (and its main VAP) up. A non-zero return means the
 	# radio genuinely failed; let netifd mark the device down. The service
 	# re-converges every configured BSS when it (re)starts.
+	# Note: When only a wifi-iface option (e.g. key/ssid/encryption) changes in
+	# LuCI, netifd's reconf path invokes setup() directly without teardown().
+	# Calling `mtwifi up` while `state=up` (`hostapd_started=1`) updates `.dat`
+	# without regenerating `/var/run/hostapd/hostapd-*.conf` or reloading hostapd,
+	# leaving hostapd on the old passphrase/PMKSA. Tear down active VAPs first.
 	# Serialize concurrent netifd per-radio setup calls to the single-threaded mtwifi daemon.
-	if ! ( exec 9>/var/lock/mt_dbdc.lock; /usr/bin/flock -w 25 9; "$WIFI_MTK" up "$device" ); then
+	if ! (
+		exec 9>/var/lock/mt_dbdc.lock
+		/usr/bin/flock -w 25 9
+		if "$WIFI_MTK" status "$device" 2>/dev/null | grep -q 'state=up'; then
+			"$WIFI_MTK" down "$device" >/dev/null 2>&1 || true
+			rm -f /var/run/hostapd/"${main_ifname}"[0-9]* 2>/dev/null || true
+		fi
+		"$WIFI_MTK" up "$device"
+	); then
 		echo "mt_dbdc: failed to start $device" >&2
 		wireless_setup_failed "DEVICE_UP_FAILED"
 		return 1
