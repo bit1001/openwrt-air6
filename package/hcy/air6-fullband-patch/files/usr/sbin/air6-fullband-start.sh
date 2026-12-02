@@ -326,9 +326,14 @@ at 'AT+ECFGSET="mncmcc_pass_flag","1"' 5 >/dev/null
 at 'AT+ECFGSET="open_volte_cc","1"' 5 >/dev/null
 at 'AT+C5GUSMS=2,1' 5 >/dev/null
 at 'AT+CGSMS=2' 5 >/dev/null
+at 'AT+CIREG=2' 5 >/dev/null
+at 'AT+CPMS="MT","MT","MT"' 5 >/dev/null
+if ! at 'AT+CGDCONT?' 5 | grep -qi ',"ims"'; then
+	at 'AT+CGDCONT=3,"IPV4V6","ims"' 5 >/dev/null
+fi
 at 'AT+ECNCFG=1,1,1,0,0,0' 5 >/dev/null
-at 'AT+EIMSCFG=1,0,0,0,1,1' 5 >/dev/null
-mipc_wan_cli --ims_set_config 1 >/dev/null 2>&1 || true
+at 'AT+EIMSCFG=3,0,0,0,1,1' 5 >/dev/null
+mipc_wan_cli --ims_set_config 3 >/dev/null 2>&1 || true
 at 'AT+ECASW=1' 5 >/dev/null
 at 'AT+ECAINFO=1' 5 >/dev/null
 

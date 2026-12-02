@@ -252,6 +252,401 @@ function status() {
 	};
 }
 
+const GSM7_BASIC = [
+	0x0040, 0x00a3, 0x0024, 0x00a5, 0x00e8, 0x00e9, 0x00f9, 0x00ec,
+	0x00f2, 0x00c7, 0x000a, 0x00d8, 0x00f8, 0x000d, 0x00c5, 0x00e5,
+	0x0394, 0x005f, 0x03a6, 0x0393, 0x039b, 0x03a9, 0x03a0, 0x03a8,
+	0x03a3, 0x0398, 0x039e, 0x001b, 0x00c6, 0x00e6, 0x00df, 0x00c9,
+	0x0020, 0x0021, 0x0022, 0x0023, 0x00a4, 0x0025, 0x0026, 0x0027,
+	0x0028, 0x0029, 0x002a, 0x002b, 0x002c, 0x002d, 0x002e, 0x002f,
+	0x0030, 0x0031, 0x0032, 0x0033, 0x0034, 0x0035, 0x0036, 0x0037,
+	0x0038, 0x0039, 0x003a, 0x003b, 0x003c, 0x003d, 0x003e, 0x003f,
+	0x00a1, 0x0041, 0x0042, 0x0043, 0x0044, 0x0045, 0x0046, 0x0047,
+	0x0048, 0x0049, 0x004a, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f,
+	0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0055, 0x0056, 0x0057,
+	0x0058, 0x0059, 0x005a, 0x00c4, 0x00d6, 0x00d1, 0x00dc, 0x00a7,
+	0x00bf, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067,
+	0x0068, 0x0069, 0x006a, 0x006b, 0x006c, 0x006d, 0x006e, 0x006f,
+	0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0075, 0x0076, 0x0077,
+	0x0078, 0x0079, 0x007a, 0x00e4, 0x00f6, 0x00f1, 0x00fc, 0x00e0
+];
+
+const BCD_DIGITS = [ '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '#', 'a', 'b', 'c', '' ];
+const PDU_STAT_NAMES = [ 'REC UNREAD', 'REC READ', 'STO UNSENT', 'STO SENT', 'ALL' ];
+const MONTH_YDAYS = [ 0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 ];
+
+function cp_to_utf8(cp) {
+	if (cp < 0x80)
+		return chr(cp);
+	if (cp < 0x800)
+		return chr(0xc0 | (cp >> 6)) + chr(0x80 | (cp & 0x3f));
+	if (cp < 0x10000)
+		return chr(0xe0 | (cp >> 12)) + chr(0x80 | ((cp >> 6) & 0x3f)) + chr(0x80 | (cp & 0x3f));
+	if (cp <= 0x10ffff)
+		return chr(0xf0 | (cp >> 18)) + chr(0x80 | ((cp >> 12) & 0x3f)) +
+			chr(0x80 | ((cp >> 6) & 0x3f)) + chr(0x80 | (cp & 0x3f));
+	return '?';
+}
+
+function gsm7_ext_cp(v) {
+	if (v == 0x0a) return 0x000c;
+	if (v == 0x14) return 0x005e;
+	if (v == 0x28) return 0x007b;
+	if (v == 0x29) return 0x007d;
+	if (v == 0x2f) return 0x005c;
+	if (v == 0x3c) return 0x005b;
+	if (v == 0x3d) return 0x007e;
+	if (v == 0x3e) return 0x005d;
+	if (v == 0x40) return 0x007c;
+	if (v == 0x65) return 0x20ac;
+	return 0x0020;
+}
+
+function pdu_hex_bytes(h) {
+	if (type(h) != 'string' || !length(h) || (length(h) & 1) != 0 || !match(h, /^[0-9A-Fa-f]+$/))
+		return null;
+	let out = [];
+	let n = length(h);
+	for (let i = 0; i < n; i += 2)
+		push(out, hex(substr(h, i, 2)));
+	return out;
+}
+
+function decode_gsm7_slice(bytes, start_idx, end_idx, total_septets, skip_septets) {
+	let parts = [];
+	let esc = false;
+	for (let s = skip_septets; s < total_septets; s++) {
+		let bit_pos = s * 7;
+		let byte_idx = start_idx + (bit_pos >> 3);
+		if (byte_idx >= end_idx)
+			break;
+		let shift = bit_pos & 7;
+		let val = (bytes[byte_idx] >> shift) & 0x7f;
+		if (shift > 1 && (byte_idx + 1) < end_idx)
+			val = (val | (bytes[byte_idx + 1] << (8 - shift))) & 0x7f;
+		if (esc) {
+			push(parts, cp_to_utf8(gsm7_ext_cp(val)));
+			esc = false;
+		} else if (val == 0x1b) {
+			esc = true;
+		} else {
+			push(parts, cp_to_utf8(GSM7_BASIC[val]));
+		}
+	}
+	return join('', parts);
+}
+
+function decode_u16be_slice(bytes, start_idx, end_idx) {
+	let parts = [];
+	let j = start_idx;
+	while (j + 1 < end_idx) {
+		let u1 = (bytes[j] << 8) | bytes[j + 1];
+		if (u1 >= 0xd800 && u1 <= 0xdbff && (j + 3) < end_idx) {
+			let u2 = (bytes[j + 2] << 8) | bytes[j + 3];
+			if (u2 >= 0xdc00 && u2 <= 0xdfff) {
+				let cp = 0x10000 + (((u1 - 0xd800) << 10) | (u2 - 0xdc00));
+				push(parts, cp_to_utf8(cp));
+				j += 4;
+				continue;
+			}
+		}
+		push(parts, cp_to_utf8(u1));
+		j += 2;
+	}
+	return join('', parts);
+}
+
+function decode_8bit_slice(bytes, start_idx, end_idx) {
+	let parts = [];
+	for (let i = start_idx; i < end_idx; i++) {
+		let b = bytes[i];
+		if (b == 0x0a || b == 0x0d || b == 0x09 || (b >= 0x20 && b <= 0x7e))
+			push(parts, chr(b));
+		else
+			push(parts, sprintf('\\x%02X', b));
+	}
+	return join('', parts);
+}
+
+function decode_pdu_addr(bytes, start_idx, addr_len, toa) {
+	let addr_bytes = (addr_len + 1) >> 1;
+	let ton = (toa >> 4) & 0x07;
+	if (ton == 5) {
+		let n_sep = (addr_len * 4) / 7;
+		return trim(decode_gsm7_slice(bytes, start_idx, start_idx + addr_bytes, n_sep, 0));
+	}
+	let out = (ton == 1 && addr_len > 0) ? '+' : '';
+	for (let i = 0; i < addr_bytes; i++) {
+		let b = bytes[start_idx + i];
+		out += BCD_DIGITS[b & 0x0f];
+		if (((b >> 4) & 0x0f) != 0x0f)
+			out += BCD_DIGITS[(b >> 4) & 0x0f];
+	}
+	return out;
+}
+
+function bcd_swap_byte(b) {
+	return ((b & 0x0f) * 10) + ((b >> 4) & 0x0f);
+}
+
+function decode_scts(bytes, pos) {
+	let yy = bcd_swap_byte(bytes[pos]);
+	let mo = bcd_swap_byte(bytes[pos + 1]);
+	let dd = bcd_swap_byte(bytes[pos + 2]);
+	let hh = bcd_swap_byte(bytes[pos + 3]);
+	let mi = bcd_swap_byte(bytes[pos + 4]);
+	let ss = bcd_swap_byte(bytes[pos + 5]);
+	let year = (yy >= 70) ? (1900 + yy) : (2000 + yy);
+	let yday = (MONTH_YDAYS[mo] || 0) + dd + (((year % 4) == 0 && mo > 2) ? 1 : 0);
+	let approx_sec = ((((year - 2000) * 365 + ((year - 1997) / 4) + yday) * 24 + hh) * 60 + mi) * 60 + ss;
+	return [ sprintf('%04d-%02d-%02d %02d:%02d:%02d', year, mo, dd, hh, mi, ss), approx_sec ];
+}
+
+function dcs_alphabet(dcs) {
+	if ((dcs & 0xc0) == 0x00 || (dcs & 0xc0) == 0x40) {
+		let a = (dcs >> 2) & 0x03;
+		return (a == 3) ? 0 : a;
+	}
+	if ((dcs & 0xf0) == 0xe0)
+		return 2;
+	if ((dcs & 0xf0) == 0xf0)
+		return (dcs & 0x04) ? 1 : 0;
+	return 0;
+}
+
+function decode_sms_pdu(idx, stat_num, hex_str) {
+	let b = pdu_hex_bytes(hex_str);
+	if (!b || length(b) < 7)
+		return null;
+	let end_idx = length(b);
+	let pos = 1 + b[0];
+	if (pos + 3 > end_idx)
+		return null;
+
+	let fo = b[pos++];
+	let mti = fo & 0x03;
+	let udhi = (fo & 0x40) != 0;
+	let state = PDU_STAT_NAMES[stat_num] || ('' + stat_num);
+	let peer = '';
+	let dcs = 0;
+	let time_str = '';
+	let ts_key = 0;
+
+	if (mti == 1) {
+		if (pos + 4 > end_idx)
+			return null;
+		pos++; /* TP-MR */
+		let da_len = b[pos++];
+		let da_toa = b[pos++];
+		let da_bytes = (da_len + 1) >> 1;
+		if (pos + da_bytes + 2 > end_idx)
+			return null;
+		peer = decode_pdu_addr(b, pos, da_len, da_toa);
+		pos += da_bytes;
+		pos++; /* TP-PID */
+		dcs = b[pos++];
+		let vpf = (fo >> 3) & 0x03;
+		if (vpf == 2)
+			pos += 1;
+		else if (vpf == 1 || vpf == 3)
+			pos += 7;
+	} else if (mti == 2) {
+		if (pos + 18 > end_idx)
+			return null;
+		let mr = b[pos++];
+		let ra_len = b[pos++];
+		let ra_toa = b[pos++];
+		let ra_bytes = (ra_len + 1) >> 1;
+		if (pos + ra_bytes + 15 > end_idx)
+			return null;
+		peer = decode_pdu_addr(b, pos, ra_len, ra_toa);
+		pos += ra_bytes;
+		let scts = decode_scts(b, pos);
+		time_str = scts[0];
+		ts_key = scts[1];
+		pos += 14;
+		let st = b[pos];
+		return {
+			index: idx, mti: 2, state: state, sender: peer,
+			time: time_str, ts_key: ts_key,
+			text: sprintf('[送达报告 MR=%d 状态=0x%02X]', mr, st),
+			ref: '', total: 1, part: 1
+		};
+	} else {
+		if (pos + 2 > end_idx)
+			return null;
+		let oa_len = b[pos++];
+		let oa_toa = b[pos++];
+		let oa_bytes = (oa_len + 1) >> 1;
+		if (pos + oa_bytes + 9 > end_idx)
+			return null;
+		peer = decode_pdu_addr(b, pos, oa_len, oa_toa);
+		pos += oa_bytes;
+		pos++; /* TP-PID */
+		dcs = b[pos++];
+		let scts = decode_scts(b, pos);
+		time_str = scts[0];
+		ts_key = scts[1];
+		pos += 7;
+	}
+
+	if (pos >= end_idx)
+		return null;
+	let udl = b[pos++];
+	let alphabet = dcs_alphabet(dcs);
+	let udh_total = 0;
+	let ref = '';
+	let total = 1;
+	let part = 1;
+
+	if (udhi && pos < end_idx) {
+		let udhl = b[pos];
+		if (pos + 1 + udhl <= end_idx) {
+			udh_total = 1 + udhl;
+			let k = pos + 1;
+			let udh_end = pos + udh_total;
+			while (k + 1 < udh_end) {
+				let iei = b[k];
+				let ielen = b[k + 1];
+				if (k + 2 + ielen > udh_end)
+					break;
+				if (iei == 0x00 && ielen == 3) {
+					ref = sprintf('%02X', b[k + 2]);
+					total = b[k + 3];
+					part = b[k + 4];
+				} else if (iei == 0x08 && ielen == 4) {
+					ref = sprintf('%04X', (b[k + 2] << 8) | b[k + 3]);
+					total = b[k + 4];
+					part = b[k + 5];
+				}
+				k += 2 + ielen;
+			}
+		}
+	}
+	if (total < 1 || part < 1 || part > total) {
+		ref = '';
+		total = 1;
+		part = 1;
+	}
+
+	let text = '';
+	if (alphabet == 0) {
+		let skip_sep = udh_total ? ((udh_total * 8 + 6) / 7) : 0;
+		text = decode_gsm7_slice(b, pos, end_idx, udl, skip_sep);
+	} else if (alphabet == 2) {
+		let p_end = (pos + udl < end_idx) ? (pos + udl) : end_idx;
+		if (pos + udh_total < p_end)
+			text = decode_u16be_slice(b, pos + udh_total, p_end);
+	} else {
+		let p_end = (pos + udl < end_idx) ? (pos + udl) : end_idx;
+		if (pos + udh_total < p_end)
+			text = decode_8bit_slice(b, pos + udh_total, p_end);
+	}
+
+	return {
+		index: idx, mti: mti, state: state, sender: peer,
+		time: time_str, ts_key: ts_key, text: text,
+		ref: ref, total: total, part: part
+	};
+}
+
+function parse_and_group_pdu_cmgl(raw) {
+	let lines = split(raw || '', /\r?\n/);
+	let records = [];
+	let n = length(lines);
+	for (let i = 0; i < n; i++) {
+		let hdr = match(trim(lines[i]), /^\+CMGL:\s*([0-9]+)\s*,\s*([0-9]+)\s*,.*,\s*([0-9]+)\s*$/);
+		if (!hdr)
+			continue;
+		let pdu_line = '';
+		for (let j = i + 1; j < n; j++) {
+			let cand = trim(lines[j]);
+			if (!length(cand))
+				continue;
+			if (match(cand, /^[0-9A-Fa-f]+$/)) {
+				pdu_line = cand;
+				i = j;
+			}
+			break;
+		}
+		if (!length(pdu_line))
+			continue;
+		let rec = decode_sms_pdu(+hdr[1], +hdr[2], pdu_line);
+		if (rec)
+			push(records, rec);
+	}
+
+	let buckets = [];
+	let bucket_map = {};
+	for (let rec in records) {
+		if (!length(rec.ref) || rec.total <= 1) {
+			push(buckets, [ rec ]);
+			continue;
+		}
+		let key = sprintf('%d|%s|%s|%d', rec.mti, rec.sender, rec.ref, rec.total);
+		let cands = bucket_map[key];
+		if (!cands) {
+			cands = [];
+			bucket_map[key] = cands;
+		}
+		let placed = false;
+		for (let bkt in cands) {
+			let dup = false;
+			for (let p in bkt) {
+				if (p.part == rec.part) {
+					dup = true;
+					break;
+				}
+			}
+			if (dup)
+				continue;
+			let delta = (rec.ts_key && bkt[0].ts_key) ?
+				((rec.ts_key >= bkt[0].ts_key) ? (rec.ts_key - bkt[0].ts_key) : (bkt[0].ts_key - rec.ts_key)) : 0;
+			if (delta <= 600) {
+				push(bkt, rec);
+				placed = true;
+				break;
+			}
+		}
+		if (!placed) {
+			let nb = [ rec ];
+			push(cands, nb);
+			push(buckets, nb);
+		}
+	}
+
+	let out = [];
+	for (let parts in buckets) {
+		sort(parts, (a, b) => (a.part - b.part) || (a.index - b.index));
+		let first = parts[0];
+		let unread = false;
+		let idxs = [];
+		let max_idx = first.index;
+		for (let p in parts) {
+			if (p.state == 'REC UNREAD')
+				unread = true;
+			push(idxs, p.index);
+			if (p.index > max_idx)
+				max_idx = p.index;
+		}
+		push(out, {
+			index: first.index,
+			max_index: max_idx,
+			index_list: idxs,
+			indexes: join(', ', map(idxs, x => '' + x)),
+			state: unread ? 'REC UNREAD' : first.state,
+			direction: (first.mti == 1) ? 'out' : 'in',
+			sender: first.sender,
+			time: first.time,
+			text: join('', map(parts, p => p.text)),
+			total: first.total,
+			received: length(parts),
+			incomplete: (first.total > length(parts)) ? sprintf('%d/%d', length(parts), first.total) : ''
+		});
+	}
+	return sort(out, (a, b) => b.max_index - a.max_index);
+}
+
 const methods = {
     get_control: { call: function() {
         try { return json(readfile('/tmp/air6-modem-control-job.json') || '{"status":"idle"}'); }
@@ -358,24 +753,56 @@ const methods = {
     } },
 
 	list_sms: { call: function() {
-		let mode = at('AT+CMGF=1');
-		let charset = at('AT+CSCS="UCS2"');
-		let storage = at('AT+CPMS?');
-		let messages = at('AT+CMGL="ALL"');
+		let storage = at('AT+CPMS="MT","MT","MT"');
+		let mode = at('AT+CMGF=0');
+		let raw = at('AT+CMGL=4');
+		let parsed = (mode.code == 0 && raw.code == 0) ? parse_and_group_pdu_cmgl(raw.output) : [];
 		return {
-			success: mode.code == 0 && charset.code == 0 && messages.code == 0,
+			success: mode.code == 0 && raw.code == 0,
+			mode: 'pdu',
 			storage: storage.output,
-			output: messages.code != 0 ? (messages.output || 'SMS query failed') :
-				(index(messages.output, '+CMGL:') >= 0 ? messages.output : 'No stored messages')
+			messages: parsed,
+			output: raw.code != 0 ? (raw.output || 'SMS query failed') :
+				(length(parsed) > 0 ? raw.output : 'No stored messages')
 		};
 	} },
 
 	get_smsc: { call: function() { return at('AT+CSCA?'); } },
 
-	delete_sms: { args: { index: 0 }, call: function(req) {
-		let index = +req.args?.index;
-		if (index < 0 || index > 65535) return { code: 22, error: 'Invalid SMS index' };
-		return at(`AT+CMGD=${index}`);
+	delete_sms: { args: { index: -1, indexes: '' }, call: function(req) {
+		let targets = [];
+		let raw_idxs = trim('' + (req.args?.indexes || ''));
+		if (length(raw_idxs)) {
+			for (let tok in split(raw_idxs, /[, \t]+/)) {
+				if (!length(tok))
+					continue;
+				if (!match(tok, /^[0-9]+$/))
+					return { code: 22, error: 'Invalid SMS index list' };
+				let v = +tok;
+				if (v < 0 || v > 65535)
+					return { code: 22, error: 'Invalid SMS index' };
+				if (index(targets, v) < 0)
+					push(targets, v);
+			}
+		} else if (req.args?.index != null && +req.args.index >= 0) {
+			let v = +req.args.index;
+			if (v > 65535)
+				return { code: 22, error: 'Invalid SMS index' };
+			push(targets, v);
+		}
+		if (!length(targets))
+			return { code: 22, error: 'Invalid SMS index' };
+
+		at('AT+CPMS="MT","MT","MT"');
+		let logs = [];
+		let last_code = 0;
+		for (let idx in targets) {
+			let r = at(`AT+CMGD=${idx}`);
+			push(logs, `[#${idx}] ${r.output || (r.code == 0 ? 'OK' : 'ERROR')}`);
+			if (r.code != 0)
+				last_code = r.code;
+		}
+		return { code: last_code, deleted: targets, output: join('\n', logs) };
 	} },
 
 	set_smsc: { args: { number: '' }, call: function(req) {
@@ -385,12 +812,12 @@ const methods = {
 	} },
 
 	send_sms: { args: { number: '', text: '' }, call: function(req) {
-		let number = '' + (req.args?.number || '');
+		let number = trim('' + (req.args?.number || ''));
 		let body = '' + (req.args?.text || '');
-		if (!match(number, /^\+?[0-9]{3,20}$/)) return { code: 22, error: 'Invalid recipient number' };
-		if (!length(body) || length(body) > 480)
-			return { code: 22, error: 'SMS text must be 1-160 ASCII or 1-70 Unicode characters' };
-		let result = capture([ SMSCLI, number, body ], 25);
+		if (!match(number, /^\+?[0-9][0-9 -]{2,24}$/)) return { code: 22, error: 'Invalid recipient number' };
+		if (!length(body) || length(body) > 2800)
+			return { code: 22, error: 'SMS text must be 1-1530 ASCII or 1-670 Unicode characters' };
+		let result = capture([ SMSCLI, number, body ], 60);
 		let accepted = result.code == 0 && index(result.output, 'qlril') >= 0;
 		return {
 			output: result.output,

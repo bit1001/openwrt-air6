@@ -7,7 +7,7 @@
 const listSms = rpc.declare({ object: 'luci.air6modem', method: 'list_sms', expect: {} });
 const getSmsc = rpc.declare({ object: 'luci.air6modem', method: 'get_smsc', expect: {} });
 const sendSms = rpc.declare({ object: 'luci.air6modem', method: 'send_sms', params: [ 'number', 'text' ] });
-const deleteSms = rpc.declare({ object: 'luci.air6modem', method: 'delete_sms', params: [ 'index' ] });
+const deleteSms = rpc.declare({ object: 'luci.air6modem', method: 'delete_sms', params: [ 'indexes' ] });
 const setSmsc = rpc.declare({ object: 'luci.air6modem', method: 'set_smsc', params: [ 'number' ] });
 
 /* atcid 用 UCS2 返回：每 4 个十六进制字符一个码位 */
@@ -55,11 +55,11 @@ function parseMessages(raw) {
 	return records;
 }
 
-/* 把同一条长短信的多个分片拼起来 */
+/* 把同一条长短信的多个分片拼起来（旧文本模式兼容兜底） */
 function groupMessages(records) {
 	const groups = {};
 	for (let rec of records) {
-		let key = rec.ref ? `${rec.sender}|${rec.time}|${rec.ref}` : `idx:${rec.index}`;
+		let key = rec.ref ? `${rec.sender}|${rec.ref}|${rec.total}` : `idx:${rec.index}`;
 		(groups[key] = groups[key] || []).push(rec);
 	}
 	return Object.values(groups).map(parts => {
@@ -71,9 +71,34 @@ function groupMessages(records) {
 			sender: first.sender,
 			time: first.time,
 			text: parts.map(p => p.text).join(''),
+			total: first.total || parts.length,
 			incomplete: first.total > parts.length ? `${parts.length}/${first.total}` : ''
 		};
 	}).sort((a, b) => +b.indexes.split(',')[0] - +a.indexes.split(',')[0]);
+}
+
+function isPureGsm7Single(text) {
+	for (let i = 0; i < text.length; i++) {
+		let c = text.charCodeAt(i);
+		if (c == 0x40 || c == 0x24 || c == 0x0a || c == 0x0d || c == 0x5f || c == 0x20 ||
+		    (c >= 0x21 && c <= 0x23) || (c >= 0x25 && c <= 0x3f) ||
+		    (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a))
+			continue;
+		return false;
+	}
+	return true;
+}
+
+function smsLengthSummary(text) {
+	if (!text)
+		return _('0 字（英文最多 1530 字 / 中文最多 670 字，最多 10 段）');
+	let len = text.length;
+	if (isPureGsm7Single(text)) {
+		let segs = len <= 160 ? 1 : Math.ceil(len / 153);
+		return _('GSM-7 编码：%d / 1530 字 · 预计 %d 段').format(len, segs);
+	}
+	let segs = len <= 70 ? 1 : Math.ceil(len / 67);
+	return _('UCS-2 编码：%d / 670 字 · 预计 %d 段').format(len, segs);
 }
 
 const SMS_CSS = `
@@ -84,6 +109,7 @@ const SMS_CSS = `
 .a6-msg-badge{padding:.05rem .45rem;border-radius:999px;background:color-mix(in srgb,#2f7cf6 18%,transparent);color:#2f7cf6;font-size:.72rem}
 .a6-msg-time,.a6-msg-idx{opacity:.55;font-size:.75rem}
 .a6-msg-idx{margin-left:auto}
+.a6-msg-del{padding:.12rem .5rem!important;font-size:.74rem!important;border-radius:.45rem!important}
 .a6-msg-body{margin-top:.45rem;font-size:.9rem;line-height:1.5;white-space:pre-wrap;word-break:break-word}
 .a6-empty{padding:1.4rem;text-align:center;opacity:.55;font-size:.88rem}
 .a6-form-row{display:grid;grid-template-columns:6rem minmax(0,1fr);gap:.55rem 1rem;align-items:center;max-width:40rem}
@@ -92,18 +118,23 @@ const SMS_CSS = `
   background:color-mix(in srgb,currentColor 5%,transparent);color:inherit;width:100%}
 `;
 
-function messageList(data) {
-	let messages = groupMessages(parseMessages(data?.output || ''));
+function messageList(self, data) {
+	let messages = Array.isArray(data?.messages) ? data.messages : groupMessages(parseMessages(data?.output || ''));
 	if (!messages.length)
-		return E('div', { 'class': 'a6-empty' }, _('暂无短信（或当前 SIM 没有存储的消息）'));
+		return E('div', { 'class': 'a6-empty' }, _('暂无短信（当前模组 MT / SIM 存储为空）'));
 
 	return E('div', {}, messages.map(msg => E('div', { 'class': 'a6-msg' }, [
 		E('div', { 'class': 'a6-msg-head' }, [
-			E('b', {}, msg.sender || _('未知号码')),
+			E('b', {}, (msg.direction == 'out' ? _('发往 ') : '') + (msg.sender || _('未知号码'))),
 			E('span', { 'class': 'a6-msg-badge' }, stateText(msg.state)),
 			E('span', { 'class': 'a6-msg-time' }, msg.time || ''),
-			msg.incomplete ? E('span', { 'class': 'a6-msg-time' }, _('不完整 %s').format(msg.incomplete)) : '',
-			E('span', { 'class': 'a6-msg-idx' }, _('序号 %s').format(msg.indexes))
+			(msg.total > 1 && !msg.incomplete) ? E('span', { 'class': 'a6-msg-time' }, _('共 %d 段').format(msg.total)) : '',
+			msg.incomplete ? E('span', { 'class': 'a6-msg-time' }, _('分片不完整 %s').format(msg.incomplete)) : '',
+			E('span', { 'class': 'a6-msg-idx' }, _('序号 %s').format(msg.indexes)),
+			self ? E('button', {
+				'class': 'a6-btn a6-msg-del',
+				click: ui.createHandlerFn(self, 'handleDeleteIndexes', String(msg.indexes || ''))
+			}, _('删除')) : ''
 		]),
 		E('div', { 'class': 'a6-msg-body' }, msg.text || '')
 	])));
@@ -122,7 +153,7 @@ return view.extend({
 	refresh() {
 		return listSms().then(list => {
 			let box = document.getElementById('a6-sms-list');
-			if (box) box.replaceChildren(messageList(list));
+			if (box) box.replaceChildren(messageList(this, list));
 		});
 	},
 
@@ -138,6 +169,10 @@ return view.extend({
 	handleSend() {
 		let number = document.getElementById('a6-sms-number').value.trim();
 		let text = document.getElementById('a6-sms-text').value;
+		if (!isPureGsm7Single(text) && text.length > 670) {
+			common.callError(_('发送短信'), new Error(_('含中文或扩展符号的短信最多支持 670 个字符（10 段）')));
+			return Promise.resolve();
+		}
 		return sendSms(number, text).then(r => {
 			this.showResult(r);
 			if (r.code) throw new Error(common.resultText(r));
@@ -145,10 +180,19 @@ return view.extend({
 		}).catch(e => common.callError(_('发送短信'), e));
 	},
 
+	handleDeleteIndexes(indexes) {
+		let target = String(indexes || '').trim();
+		if (!target) return Promise.resolve();
+		return deleteSms(target).then(r => {
+			this.showResult(r);
+			if (r.code) throw new Error(common.resultText(r));
+			return this.refresh();
+		}).catch(e => common.callError(_('删除短信'), e));
+	},
+
 	handleDelete() {
-		let index = +document.getElementById('a6-sms-index').value;
-		return deleteSms(index).then(r => { this.showResult(r); return this.refresh(); })
-			.catch(e => common.callError(_('删除短信'), e));
+		let indexes = document.getElementById('a6-sms-index').value.trim();
+		return this.handleDeleteIndexes(indexes);
 	},
 
 	handleSetSmsc() {
@@ -194,26 +238,36 @@ return view.extend({
 				E('button', { 'class': 'a6-btn', click: ui.createHandlerFn(this, 'handleRefresh') }, '↻ ' + _('刷新'))
 			]),
 
-			common.card(_('收件箱'), E('div', { id: 'a6-sms-list' }, messageList(list))),
+			common.card(_('收件箱'), E('div', { id: 'a6-sms-list' }, messageList(this, list))),
 
 			common.card(_('发送短信'), E('div', {}, [
 				E('div', { 'class': 'a6-form-row' }, [
 					E('label', {}, _('接收号码')),
-					E('input', { id: 'a6-sms-number', type: 'tel', placeholder: '+8613800138000' }),
+					E('input', { id: 'a6-sms-number', type: 'tel', placeholder: '10086 / +8613800138000' }),
 					E('label', {}, _('内容')),
-					E('textarea', { id: 'a6-sms-text', rows: 4, maxlength: 160, placeholder: _('英文/数字最多 160 字，中文最多 70 字') })
+					E('div', {}, [
+						E('textarea', {
+							id: 'a6-sms-text', rows: 4, maxlength: 1530,
+							placeholder: _('支持超长短信自动分段：英文最多 1530 字，中文最多 670 字'),
+							input: function(ev) {
+								let el = document.getElementById('a6-sms-count');
+								if (el) el.textContent = smsLengthSummary(ev.target.value || '');
+							}
+						}),
+						E('div', { id: 'a6-sms-count', 'style': 'margin-top:.3rem;font-size:.76rem;opacity:.65' }, smsLengthSummary(''))
+					])
 				]),
 				E('div', { 'style': 'margin-top:.8rem' }, [
 					E('button', { 'class': 'a6-btn a6-btn-primary', click: ui.createHandlerFn(this, 'handleSend') }, _('发送'))
 				]),
-				E('p', { 'class': 'a6-note' }, _('通过厂商 libqlril 短信接口提交，支持英文（GSM-7，≤160 字）与中文（UCS-2，≤70 字）。'))
+				E('p', { 'class': 'a6-note' }, _('通过原生 3GPP MIPC PDU 接口提交，支持超长短信自动拼接发送（GSM-7 ≤1530 字 / UCS-2 ≤670 字，最多 10 段），并自动修正 +86 服务短号。'))
 			])),
 
 			common.card(_('删除与短信中心'), E('div', {}, [
 				E('div', { 'class': 'a6-form-row' }, [
 					E('label', {}, _('消息序号')),
 					E('div', { 'style': 'display:flex;gap:.5rem' }, [
-						E('input', { id: 'a6-sms-index', type: 'number', min: 0, 'style': 'max-width:8rem' }),
+						E('input', { id: 'a6-sms-index', type: 'text', placeholder: '0 或 1, 2, 3', 'style': 'max-width:11rem' }),
 						E('button', { 'class': 'a6-btn', click: ui.createHandlerFn(this, 'handleDelete') }, _('删除'))
 					])
 				]),

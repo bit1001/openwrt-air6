@@ -24,7 +24,7 @@ define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
 		-L./files/usr/lib -Wl,-rpath-link,./files/usr/lib \
 		-o $(PKG_BUILD_DIR)/modem5g-sms-send ./src/modem5g-sms-send.c \
-		-lqlril -lql_uinf
+		-Wl,--no-as-needed -lqlril -lql_uinf
 endef
 
 define Package/air6-modem-chain-only/install
