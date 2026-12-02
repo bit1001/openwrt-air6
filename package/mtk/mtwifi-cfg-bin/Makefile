@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mtwifi-cfg-tool
 PKG_VERSION:=8
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_LICENSE:=Proprietary
 PKG_LICENSE_FILES:=README.md

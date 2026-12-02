@@ -102,6 +102,51 @@ _mt_dbdc_apcli_prefix() {
 	esac
 }
 
+# LuCI's mac80211 form can unset `band` / `channel` (or write `channel=auto` / `phy=phy*`)
+# when editing an `mt_dbdc` radio, which causes the vendor `/usr/sbin/mtwifi` daemon to
+# fail `up` with DEVICE_UP_FAILED. Auto-heal mandatory radio options in UCI before `up`.
+_mt_dbdc_heal_uci_device() {
+	local dev="$1" mif="$2"
+	local hw_band def_ch def_ht cur_band cur_ch cur_ht cur_phy dirty=0
+
+	case "$mif:$dev" in
+	rai:*|*:MT*_2) hw_band="5g"; def_ch="36"; def_ht="EHT160" ;;
+	rax:*|*:MT*_3) hw_band="6g"; def_ch="37"; def_ht="EHT320" ;;
+	*)             hw_band="2g"; def_ch="6";  def_ht="EHT40"  ;;
+	esac
+
+	cur_band="$(uci -q get "wireless.$dev.band" || true)"
+	case "$cur_band" in
+	2g|5g|6g) ;;
+	*)
+		uci -q set "wireless.$dev.band=$hw_band"
+		dirty=1
+		;;
+	esac
+
+	cur_ch="$(uci -q get "wireless.$dev.channel" || true)"
+	case "$cur_ch" in
+	''|auto|0|*[!0-9]*)
+		uci -q set "wireless.$dev.channel=$def_ch"
+		dirty=1
+		;;
+	esac
+
+	cur_ht="$(uci -q get "wireless.$dev.htmode" || true)"
+	if [ -z "$cur_ht" ]; then
+		uci -q set "wireless.$dev.htmode=$def_ht"
+		dirty=1
+	fi
+
+	cur_phy="$(uci -q get "wireless.$dev.phy" || true)"
+	if [ -n "$cur_phy" ]; then
+		uci -q delete "wireless.$dev.phy" || true
+		dirty=1
+	fi
+
+	[ "$dirty" = "1" ] && uci -q commit wireless || true
+}
+
 # Make sure the mtwifi ubus service can be reached, starting it on demand.
 # netifd sets the radios up as soon as it starts (S20network), i.e. before
 # init.d runs S50mtwifi, so at the first setup the service is usually still
@@ -154,6 +199,7 @@ drv_mt_dbdc_setup() {
 
 	[ -n "$main_ifname" ] || main_ifname="$(_mt_dbdc_ap_prefix "$band")"
 	[ -n "$apcli_ifname" ] || apcli_ifname="$(_mt_dbdc_apcli_prefix "$band")"
+	_mt_dbdc_heal_uci_device "$device" "$main_ifname"
 
 	_mt_dbdc_wait_service || {
 		# The radio cannot be started yet. Do not ask netifd to retry

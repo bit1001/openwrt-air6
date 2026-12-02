@@ -27,7 +27,8 @@ start_service() {
 	mkdir -p /var/run/hostapd
 	chmod 770 /var/run/hostapd
 	if [ ! -S /var/run/hostapd/global ]; then
-		/usr/sbin/hostapd -B -P /var/run/hostapd/hostapd-global.pid 			-g /var/run/hostapd/global >/tmp/hostapd-global.log 2>&1
+		/usr/sbin/hostapd -B -P /var/run/hostapd/hostapd-global.pid \
+			-g /var/run/hostapd/global </dev/null >/tmp/hostapd-global.log 2>&1 1000>&-
 	fi
 
 	procd_open_instance
@@ -41,5 +42,6 @@ start_service() {
 stop_service() {
 	[ -f /var/run/hostapd/hostapd-global.pid ] &&
 		{ read pid < /var/run/hostapd/hostapd-global.pid; kill "$pid" 2>/dev/null; }
+	rm -f /var/run/hostapd/global
 	return 0
 }
