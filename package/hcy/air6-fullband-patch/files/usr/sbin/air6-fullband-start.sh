@@ -310,15 +310,25 @@ if [ -n "$SBP" ] && uci_bool auto_apn_sbp 1; then
 	fi
 fi
 
-# 5. Enable MediaTek MD800 NR/LTE CA, 4CC FR1, 2CC UL, VoNR & SRS TX Switch SBP flags
-log "Enabling MediaTek NR/LTE CA, 4CC & SRS SBP flags..."
+# 5. Enable MediaTek MD800 NR/LTE CA, 4CC FR1, 2CC UL, VoNR, IMS/SMS & SRS TX Switch flags
+log "Enabling MediaTek NR/LTE CA, 4CC, IMS/SMS & SRS SBP flags..."
 at 'AT+EGMC=1,"NR_CAP_UPDATE",0' 8 >/dev/null
-for feat in SBP_NR_CA SBP_NR_SRS_TX_SWITCH SBP_LTE_CA SBP_NW_SUPPORT_VONR; do
+for feat in SBP_NR_CA SBP_NR_SRS_TX_SWITCH SBP_LTE_CA SBP_NW_SUPPORT_VONR SBP_CUSTOM_SETTING_FOR_SMS_OVER_NAS5G_SUPPORT; do
 	at "AT+ESBP=5,\"$feat\",1" 5 >/dev/null
 done
+at 'AT+ESBP=5,"SBP_L5_SEND_EIMSCFG_AUTO",0' 5 >/dev/null
 at 'AT+ESBP=6,"SBP_NR_CA_MAX_CC_NUM",4' 5 >/dev/null
 at 'AT+ESBP=6,"SBP_NR_CA_MAX_CC_FR1_NUM",4' 5 >/dev/null
 at 'AT+ESBP=6,"SBP_NR_CA_MAX_UL_CC_NUM",2' 5 >/dev/null
+at 'AT+ECFGSET="sms_support","1"' 5 >/dev/null
+at 'AT+ECFGSET="voice_support","1"' 5 >/dev/null
+at 'AT+ECFGSET="mncmcc_pass_flag","1"' 5 >/dev/null
+at 'AT+ECFGSET="open_volte_cc","1"' 5 >/dev/null
+at 'AT+C5GUSMS=2,1' 5 >/dev/null
+at 'AT+CGSMS=2' 5 >/dev/null
+at 'AT+ECNCFG=1,1,1,0,0,0' 5 >/dev/null
+at 'AT+EIMSCFG=1,0,0,0,1,1' 5 >/dev/null
+mipc_wan_cli --ims_set_config 1 >/dev/null 2>&1 || true
 at 'AT+ECASW=1' 5 >/dev/null
 at 'AT+ECAINFO=1' 5 >/dev/null
 
