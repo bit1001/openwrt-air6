@@ -1,0 +1,206 @@
+#!/bin/sh
+# Asynchronous 5G SA -> 4G LTE SGs SMS fallback & automatic 5G SA restore worker.
+# Avoids rpcd's 30s synchronous ubus timeout when indoor 4G signal (-111 dBm) scans slowly.
+set -u
+
+ORIG_STATE="/tmp/air6-sms-sgs-orig.rat"
+DWELL_FILE="/tmp/air6-sms-sgs-dwell.until"
+JOB_JSON="/tmp/air6-sms-sgs-job.json"
+FALLBACK_LOCK="/var/lock/air6-sms-sgs-fallback.lock"
+DWELL_SEC=12
+
+log() { logger -t air6-sms-sgs "$*"; }
+
+write_job() {
+	local st="$1" stage="$2" sent="$3" msg="$4"
+	jq -nc \
+		--arg status "$st" \
+		--arg stage "$stage" \
+		--argjson sent "$sent" \
+		--arg message "$msg" \
+		--argjson updated "$(date +%s)" \
+		'{status:$status,stage:$stage,sent:$sent,message:$message,updated:$updated}' \
+		> "$JOB_JSON.tmp" && mv -f "$JOB_JSON.tmp" "$JOB_JSON"
+}
+
+get_rat() {
+	/usr/bin/timeout 8 /usr/bin/mipc_wan_cli --nw_get_rat 2>/dev/null |
+		sed -n 's/^RAT Mode Value: *\([0-9]*\).*/\1/p' | head -n 1
+}
+
+switch_rat_via_helper() {
+	local target="$1" max_try="${2:-8}" try=0 w=0 out
+	while [ "$try" -lt "$max_try" ]; do
+		w=0
+		while pidof mipc_wan_cli >/dev/null 2>&1 && [ "$w" -lt 12 ]; do
+			sleep 1
+			w=$((w + 1))
+		done
+		out="$(AIR6_INTERNAL_SGS=1 /usr/libexec/air6-modem-rat "$target" </dev/null 2>/dev/null || true)"
+		if printf '%s' "$out" | grep -q '"status":"1"'; then
+			return 0
+		fi
+		try=$((try + 1))
+		sleep 2
+	done
+	return 1
+}
+
+force_restore_rat() {
+	local target="${1:-21}"
+	if switch_rat_via_helper "$target" 6; then
+		return 0
+	fi
+	log "WARN: helper busy during restore; forcing clean teardown + RAT=$target"
+	[ ! -x /etc/init.d/air6-modem-manager ] || /etc/init.d/air6-modem-manager stop >/dev/null 2>&1 </dev/null || true
+	ifdown modem5g >/dev/null 2>&1 </dev/null || true
+	killall -9 mipc_wan_cli 2>/dev/null || true
+	sleep 2
+	/usr/bin/timeout 15 /usr/bin/mipc_wan_cli --nw_set_rat "$target" >/dev/null 2>&1 || true
+	[ ! -x /etc/init.d/air6-modem-manager ] || /etc/init.d/air6-modem-manager start >/dev/null 2>&1 </dev/null || true
+}
+
+restore_from_state() {
+	[ -f "$ORIG_STATE" ] || { rm -f "$DWELL_FILE"; return 0; }
+	local orig_rat="21"
+	# shellcheck disable=SC1090
+	. "$ORIG_STATE" 2>/dev/null || true
+	rm -f "$ORIG_STATE" "$DWELL_FILE"
+	force_restore_rat "${orig_rat:-21}"
+	log "Restored RAT=${orig_rat:-21} and reconnected modem5g after 4G SGs SMS window"
+}
+
+if [ "${1:-}" = "--extend-dwell" ]; then
+	sec="${2:-$DWELL_SEC}"
+	if [ -f "$ORIG_STATE" ]; then
+		printf '%s\n' "$(( $(date +%s) + sec ))" > "$DWELL_FILE.tmp" &&
+			mv -f "$DWELL_FILE.tmp" "$DWELL_FILE"
+	fi
+	exit 0
+fi
+
+if [ "${1:-}" = "--enqueue" ]; then
+	[ "$#" -eq 3 ] || { echo "usage: $0 --enqueue NUMBER TEXT" >&2; exit 2; }
+	[ "$(uci -q get qmodem.main.enable_dial || true)" != "1" ] || {
+		echo "QModem 正在接管拨号控制，无法自动切换制式" >&2
+		exit 75
+	}
+	[ "$(uci -q get air6_modem.main.radio_off || true)" != "1" ] || {
+		echo "模组射频已关闭" >&2
+		exit 75
+	}
+	(
+		exec 7>"$FALLBACK_LOCK"
+		/usr/bin/flock -n 7 || exit 75
+	) || {
+		echo "已有短信 4G 回落任务正在执行中，请稍候" >&2
+		exit 75
+	}
+	cur_rat="$(get_rat)"
+	if [ "$cur_rat" = "3" ] || [ "$cur_rat" = "15" ]; then
+		echo "CMS ERROR 331: 当前已处于 4G 制式但仍无可用短信承载" >&2
+		exit 4
+	fi
+	msg="检测到 5G SA 无短信承载 (CMS ERROR 331)，已启动后台自动回落 4G SGs 发信任务…"
+	write_job "running" "switching_4g" "false" "$msg"
+	/usr/libexec/air6-sms-sgs-fallback --worker "$2" "$3" </dev/null >/dev/null 2>&1 &
+	printf '%s\n' "$msg"
+	exit 0
+fi
+
+if [ "${1:-}" = "--worker" ]; then
+	[ "$#" -eq 3 ] || exit 2
+	NUMBER="$2"
+	TEXT="$3"
+
+	trap '' HUP
+	exec 7>"$FALLBACK_LOCK"
+	/usr/bin/flock -n 7 || exit 0
+
+	cur_rat="$(get_rat)"
+	[ -n "$cur_rat" ] || cur_rat="21"
+	if [ "$cur_rat" != "3" ] && [ "$cur_rat" != "15" ] && [ ! -f "$ORIG_STATE" ]; then
+		umask 077
+		printf "orig_rat='%s'\n" "$cur_rat" > "$ORIG_STATE.tmp" &&
+			mv -f "$ORIG_STATE.tmp" "$ORIG_STATE"
+	fi
+
+	WORKER_CLEANED=0
+	worker_cleanup() {
+		trap '' INT TERM EXIT
+		if [ "$WORKER_CLEANED" = "0" ]; then
+			restore_from_state
+			write_job "failed" "restored" "false" "4G SGs 回落任务被中断，已自动恢复 5G SA"
+		fi
+	}
+	trap worker_cleanup EXIT
+	trap 'exit 130' INT TERM
+
+	log "Switching RAT=$cur_rat -> 4G LTE (3) for SGs SMS fallback..."
+	write_job "running" "switching_4g" "false" "正在临时切换至 4G LTE 搜网附着…"
+	if ! switch_rat_via_helper 3 5; then
+		WORKER_CLEANED=1
+		restore_from_state
+		write_job "failed" "restored" "false" "切换 4G 制式失败，已自动恢复 5G SA"
+		exit 5
+	fi
+
+	camped=0
+	elapsed=0
+	max_wait=36
+	while [ "$elapsed" -lt "$max_wait" ]; do
+		sleep 2
+		elapsed=$((elapsed + 2))
+		reg="$(/usr/bin/air6-modem-at 'AT+CEREG?' 2>/dev/null | tr -d '\r' || true)"
+		if printf '%s\n' "$reg" | grep -Eq '\+CEREG: *[0-9]+, *(1|5)([^0-9]|$)'; then
+			camped=1
+			break
+		fi
+		write_job "running" "camping_4g" "false" "正在等待 4G LTE (B3/B8/B28/B41) 注册附着 (${elapsed}s/${max_wait}s)…"
+	done
+
+	if [ "$camped" != "1" ]; then
+		WORKER_CLEANED=1
+		write_job "running" "restoring_5g" "false" "4G 搜网超时，正在自动切回 5G SA…"
+		restore_from_state
+		write_job "failed" "restored" "false" "4G SGs 自动回落搜网超时（当前位置移动 4G B3 约 -111 dBm 处于室内弱场临界），已自动切回 5G SA；可将设备靠近窗边或开通 SIM 卡 VoLTE/VoNR"
+		exit 4
+	fi
+
+	write_job "running" "sending" "false" "4G LTE 已附着，正在通过 SGs 通道提交短信…"
+	send_out="$(/usr/bin/air6-modem-sms-send "$NUMBER" "$TEXT" 2>&1)"
+	send_rc=$?
+	if [ "$send_rc" != "0" ]; then
+		WORKER_CLEANED=1
+		restore_from_state
+		write_job "failed" "restored" "false" "4G SGs 提交失败：${send_out}（已自动恢复 5G SA）"
+		exit "$send_rc"
+	fi
+
+	printf '%s\n' "$(( $(date +%s) + DWELL_SEC ))" > "$DWELL_FILE.tmp" &&
+		mv -f "$DWELL_FILE.tmp" "$DWELL_FILE"
+	log "SMS sent over 4G SGs; dwelling ${DWELL_SEC}s for replies before restoring RAT=$cur_rat"
+
+	while [ -f "$ORIG_STATE" ]; do
+		now_s="$(date +%s)"
+		until_s="$(cat "$DWELL_FILE" 2>/dev/null || echo 0)"
+		case "$until_s" in ''|*[!0-9]*) until_s=0 ;; esac
+		rem=$((until_s - now_s))
+		[ "$rem" -le 0 ] && break
+		write_job "running" "dwelling_reply" "true" "${send_out} — 已在 4G SGs 发送成功！正在暂留 ${rem}s 接收回复短信，随后自动切回 5G SA…"
+		sleep 2
+	done
+
+	WORKER_CLEANED=1
+	if [ -f "$ORIG_STATE" ]; then
+		write_job "running" "restoring_5g" "true" "${send_out} — 正在自动切回 5G SA 连接…"
+		restore_from_state
+		write_job "done" "completed" "true" "${send_out} [已通过 4G SGs 发送并完成 12s 收信留守，已自动恢复 5G SA]"
+	else
+		write_job "done" "completed" "true" "${send_out} [已通过 4G SGs 发送，保留当前手动制式]"
+	fi
+	exit 0
+fi
+
+echo "usage: $0 --enqueue NUMBER TEXT | --extend-dwell [SEC]" >&2
+exit 2

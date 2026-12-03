@@ -571,17 +571,20 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (send_pdus_via_atcid(pdus, sent_segs, total_segs) == 0) {
-		printf("SMS submitted through qlril/AT PDU fallback (%d segment%s)\n",
-		       total_segs, total_segs > 1 ? "s" : "");
-		return 0;
+	/* Skip redundant AT+CMGS retry when MIPC already reported CMS ERROR 331 (no SMS bearer on current RAT). */
+	if (!(init_ret == 0 && sent_segs == 0 && (send_ret & 0xffff) == 0x014b)) {
+		if (send_pdus_via_atcid(pdus, sent_segs, total_segs) == 0) {
+			printf("SMS submitted through qlril/AT PDU fallback (%d segment%s)\n",
+			       total_segs, total_segs > 1 ? "s" : "");
+			return 0;
+		}
 	}
 
 	if (init_ret)
 		fprintf(stderr, "ql_sms_init failed: 0x%08x\n", init_ret);
 	else if ((send_ret & 0xffff) == 0x014b)
 		fprintf(stderr,
-			"CMS ERROR 331 (0x%08x): 无可用短信承载（当前仅驻留 5G SA 但 SIM 卡未开通/未获批 IMS VoNR 且无 5G NAS 短信承载，同时当前环境无可用 4G LTE B1/B3/B8/B41 覆盖）\n",
+			"CMS ERROR 331 (0x%08x): 当前驻留制式无可用短信承载（5G SA 未开通/未获批 IMS VoNR 且无 5G NAS 短信通道）\n",
 			send_ret);
 	else
 		fprintf(stderr, "ql_sms_send_pdu failed: 0x%08x\n", send_ret);

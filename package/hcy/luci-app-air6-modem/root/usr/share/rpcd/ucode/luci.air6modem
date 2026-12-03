@@ -769,6 +769,11 @@ const methods = {
 
 	get_smsc: { call: function() { return at('AT+CSCA?'); } },
 
+	get_sms_job: { call: function() {
+		try { return json(readfile('/tmp/air6-sms-sgs-job.json') || '{"status":"idle"}'); }
+		catch (e) { return { status: 'idle' }; }
+	} },
+
 	delete_sms: { args: { index: -1, indexes: '' }, call: function(req) {
 		let targets = [];
 		let raw_idxs = trim('' + (req.args?.indexes || ''));
@@ -817,13 +822,44 @@ const methods = {
 		if (!match(number, /^\+?[0-9][0-9 -]{2,24}$/)) return { code: 22, error: 'Invalid recipient number' };
 		if (!length(body) || length(body) > 2800)
 			return { code: 22, error: 'SMS text must be 1-1530 ASCII or 1-670 Unicode characters' };
-		let result = capture([ SMSCLI, number, body ], 60);
-		let accepted = result.code == 0 && index(result.output, 'qlril') >= 0;
+		let result = capture([ SMSCLI, number, body ], 25);
+		if (result.code == 0) {
+			let in_dwell = (readfile('/tmp/air6-sms-sgs-orig.rat') != null);
+			if (in_dwell)
+				capture([ '/usr/libexec/air6-sms-sgs-fallback', '--extend-dwell', '12' ], 5);
+			let accepted = index(result.output, 'qlril') >= 0;
+			return {
+				output: result.output,
+				code: accepted ? 0 : 5,
+				success: accepted,
+				queued: false,
+				sgs_fallback: in_dwell,
+				error: accepted ? null : (result.output || 'Modem did not confirm SMS submission')
+			};
+		}
+		if (index(result.output, 'CMS ERROR 331') >= 0 &&
+		    readfile('/usr/libexec/air6-sms-sgs-fallback') != null) {
+			let eq = capture([ '/usr/libexec/air6-sms-sgs-fallback', '--enqueue', number, body ], 10);
+			if (eq.code == 0) {
+				return {
+					output: eq.output,
+					code: 0,
+					success: true,
+					queued: true,
+					sgs_fallback: true,
+					error: null
+				};
+			}
+			if (length(eq.output))
+				result = eq;
+		}
 		return {
 			output: result.output,
-			code: accepted ? 0 : (result.code || 5),
-			success: accepted,
-			error: accepted ? null : (result.output || 'Modem did not confirm SMS submission')
+			code: result.code || 5,
+			success: false,
+			queued: false,
+			sgs_fallback: false,
+			error: result.output || 'Modem did not confirm SMS submission'
 		};
 	} },
 

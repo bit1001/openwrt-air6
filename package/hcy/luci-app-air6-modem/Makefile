@@ -52,10 +52,11 @@ define Build/Compile
 endef
 
 define Package/$(PKG_NAME)/install
-	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/air6-modem-at $(1)/usr/bin/air6-modem-at
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/air6-nw-api $(1)/usr/bin/air6-nw-api
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/air6-modem-sms-send $(1)/usr/bin/air6-modem-sms-send
+	$(INSTALL_BIN) ./root/usr/libexec/air6-sms-sgs-fallback $(1)/usr/libexec/air6-sms-sgs-fallback
 
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/ucode
 	$(INSTALL_DATA) ./root/usr/share/rpcd/ucode/luci.air6modem \

@@ -5,6 +5,7 @@
 'require air6modem.common_v2 as common';
 
 const listSms = rpc.declare({ object: 'luci.air6modem', method: 'list_sms', expect: {} });
+const getSmsJob = rpc.declare({ object: 'luci.air6modem', method: 'get_sms_job', expect: {} });
 const getSmsc = rpc.declare({ object: 'luci.air6modem', method: 'get_smsc', expect: {} });
 const sendSms = rpc.declare({ object: 'luci.air6modem', method: 'send_sms', params: [ 'number', 'text' ] });
 const deleteSms = rpc.declare({ object: 'luci.air6modem', method: 'delete_sms', params: [ 'indexes' ] });
@@ -166,6 +167,39 @@ return view.extend({
 		return this.refresh().then(() => ui.addNotification(null, E('p', {}, _('短信已刷新'))));
 	},
 
+	watchSmsJob() {
+		if (this._smsJobTimer) clearInterval(this._smsJobTimer);
+		let notifiedSent = false;
+		let ticks = 0;
+		this._smsJobTimer = setInterval(() => {
+			ticks++;
+			if (ticks > 45) {
+				clearInterval(this._smsJobTimer);
+				this._smsJobTimer = null;
+				return;
+			}
+			getSmsJob().then(job => {
+				if (!job || !job.status || job.status == 'idle') return;
+				let out = document.getElementById('a6-sms-result');
+				if (out && job.message) out.textContent = job.message;
+				if (job.sent && !notifiedSent) {
+					notifiedSent = true;
+					ui.addNotification(null, E('p', {}, _('短信已在 4G SGs 通道提交成功，正在等待回复并准备自动切回 5G SA')));
+					setTimeout(() => this.refresh().catch(() => {}), 3500);
+					setTimeout(() => this.refresh().catch(() => {}), 8500);
+				}
+				if (job.status == 'done' || job.status == 'failed') {
+					clearInterval(this._smsJobTimer);
+					this._smsJobTimer = null;
+					if (job.status == 'done')
+						this.refresh().catch(() => {});
+					else
+						common.callError(_('发送短信'), new Error(job.message || _('4G SGs 自动回落发信失败')));
+				}
+			}).catch(() => {});
+		}, 2000);
+	},
+
 	handleSend() {
 		let number = document.getElementById('a6-sms-number').value.trim();
 		let text = document.getElementById('a6-sms-text').value;
@@ -176,7 +210,14 @@ return view.extend({
 		return sendSms(number, text).then(r => {
 			this.showResult(r);
 			if (r.code) throw new Error(common.resultText(r));
+			if (r.queued) {
+				ui.addNotification(null, E('p', {}, _('已启动后台 4G SGs 自动回落发信任务，请查看下方实时状态')));
+				this.watchSmsJob();
+				return;
+			}
 			ui.addNotification(null, E('p', {}, _('短信已提交给模组')));
+			setTimeout(() => this.refresh().catch(() => {}), 4500);
+			setTimeout(() => this.refresh().catch(() => {}), 10500);
 		}).catch(e => common.callError(_('发送短信'), e));
 	},
 
@@ -260,7 +301,7 @@ return view.extend({
 				E('div', { 'style': 'margin-top:.8rem' }, [
 					E('button', { 'class': 'a6-btn a6-btn-primary', click: ui.createHandlerFn(this, 'handleSend') }, _('发送'))
 				]),
-				E('p', { 'class': 'a6-note' }, _('通过原生 3GPP MIPC PDU 接口提交，支持超长短信自动拼接发送（GSM-7 ≤1530 字 / UCS-2 ≤670 字，最多 10 段），并自动修正 +86 服务短号。'))
+				E('p', { 'class': 'a6-note' }, _('通过原生 3GPP MIPC PDU 接口提交，支持超长短信自动拼接发送（GSM-7 ≤1530 字 / UCS-2 ≤670 字，最多 10 段）与 +86 短号自动修正；若 5G SA 未开通 VoNR，将自动回落 4G SGs 发信并留守接收回复后自动切回 5G SA。'))
 			])),
 
 			common.card(_('删除与短信中心'), E('div', {}, [

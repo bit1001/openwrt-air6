@@ -47,10 +47,18 @@ interrupted() {
 trap interrupted INT TERM
 /etc/init.d/air6-modem-manager stop >/dev/null 2>&1 && ifdown modem5g >/dev/null 2>&1 || { reply 0 'Cannot stop data worker'; exit 4; }
 waited=0
-while pidof mipc_wan_cli >/dev/null 2>&1; do
+while :; do
+    st=$(ubus call network.interface.modem5g status 2>/dev/null || true)
+    up=$(printf '%s' "$st" | jsonfilter -e '@.up' 2>/dev/null || echo false)
+    pend=$(printf '%s' "$st" | jsonfilter -e '@.pending' 2>/dev/null || echo false)
+    if [ "$up" != true ] && [ "$pend" != true ] && ! pidof mipc_wan_cli >/dev/null 2>&1; then
+        break
+    fi
     [ "$waited" -lt 20 ] || { reply 0 'Modem setup remains busy'; exit 75; }
     sleep 1; waited=$((waited+1))
 done
+# Cancel any pending 4G SGs SMS auto-restore when the user manually changes RAT.
+[ "${AIR6_INTERNAL_SGS:-0}" = "1" ] || rm -f /tmp/air6-sms-sgs-orig.rat /tmp/air6-sms-sgs-dwell.until
 # Release any Auto-PCC NR ARFCN lock (AT+EMMCHLCK=1,11,...) before changing RAT,
 # otherwise 4G LTE modes (3/15/19) are blocked from camping on unlocked LTE bands.
 [ ! -x /usr/sbin/air6-auto-pcc ] || /usr/sbin/air6-auto-pcc release >/dev/null 2>&1 || true
