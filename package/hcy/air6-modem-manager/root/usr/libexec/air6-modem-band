@@ -56,6 +56,7 @@ interrupted() {
 }
 trap interrupted INT TERM
 /etc/init.d/air6-modem-manager stop >/dev/null 2>&1 && ifdown modem5g >/dev/null 2>&1 || { reply 0 'Cannot stop the data worker'; exit 4; }
+[ ! -x /usr/sbin/air6-auto-pcc ] || /usr/sbin/air6-auto-pcc release >/dev/null 2>&1 || true
 log=/tmp/air6-modem-band-operation.log
 changed=1
 /usr/bin/air6-modem-chain-lock apply-bands "$lte" "$nr" >"$log" 2>&1

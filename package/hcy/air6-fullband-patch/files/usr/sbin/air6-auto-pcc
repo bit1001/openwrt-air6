@@ -558,6 +558,24 @@ if (snap.REGISTERED != 'YES' || !eval_res.current) {
 	exit(0);
 }
 
+// Do not steer to NR ARFCNs when the user explicitly selected a non-NR RAT (e.g. 4G-only mode 3 or 3G/4G mode 15)
+if (index(snap.RAT || '', 'NR') != 0) {
+	let erat = run_cmd("/usr/bin/timeout 5 /usr/bin/modem5g-at 'AT+ERAT?'");
+	let em = match(erat.out, /\+ERAT:[ \t]*[0-9]+,[ \t]*[0-9]+,[ \t]*([0-9]+)/);
+	if (em && +em[1] > 0 && +em[1] < 11) {
+		if (state.active_lock)
+			release_arfcn_lock(`non-NR RAT mode ${em[1]} active`);
+		state.active_lock = false;
+		state.locked_arfcn = null;
+		state.locked_band = null;
+		state.streak_arfcn = null;
+		state.streak_count = 0;
+		state.last_reason = `non_nr_rat_${em[1]}_respected`;
+		write_json_atomic(STATE_JSON, state);
+		exit(0);
+	}
+}
+
 let cur = eval_res.current;
 
 if (state.active_lock && state.locked_arfcn) {

@@ -51,6 +51,10 @@ while pidof mipc_wan_cli >/dev/null 2>&1; do
     [ "$waited" -lt 20 ] || { reply 0 'Modem setup remains busy'; exit 75; }
     sleep 1; waited=$((waited+1))
 done
+# Release any Auto-PCC NR ARFCN lock (AT+EMMCHLCK=1,11,...) before changing RAT,
+# otherwise 4G LTE modes (3/15/19) are blocked from camping on unlocked LTE bands.
+[ ! -x /usr/sbin/air6-auto-pcc ] || /usr/sbin/air6-auto-pcc release >/dev/null 2>&1 || true
+timeout 6 /usr/bin/mipc_wan_cli --at_cmd 'AT+EMMCHLCK=0' >/dev/null 2>&1 || true
 changed=1
 timeout 15 /usr/bin/mipc_wan_cli --nw_set_rat "$mode" >/tmp/air6-modem-rat-operation.log 2>&1
 rc=$?
